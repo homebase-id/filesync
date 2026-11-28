@@ -133,13 +133,15 @@ impl Computer {
         Ok(())
     }
 
-    /// Whether a write that returned at `at` may have gone unannounced because this computer
-    /// was disconnected: from a second before it let go (an event on its way) until its socket
-    /// was subscribed again.
-    fn in_gap(&self, at: Instant) -> bool {
+    /// Whether `w` may have gone unannounced because this computer was disconnected: whether
+    /// its request was open at any time from a second before it let go (an event on its way)
+    /// until its socket was subscribed again. The server commits a write somewhere between its
+    /// sending and its answer, so one sent during the gap and answered after it may have no
+    /// event.
+    fn in_gap(&self, w: &Write) -> bool {
         lock(&self.gaps)
             .iter()
-            .any(|&(from, to)| at + Duration::from_secs(1) >= from && at <= to)
+            .any(|&(from, to)| w.sent <= to && w.at + Duration::from_secs(1) >= from)
     }
 
     fn heard_count(&self) -> usize {
@@ -176,12 +178,13 @@ impl Route {
 
 /// One write that landed: by whom, what it left (`key`: the version written; a tombstone's own;
 /// for a hard delete the version deleted, as its event's `previousFileRef` has it), when its
-/// answer came.
+/// request was sent and when its answer came.
 #[derive(Debug, Clone)]
 struct Write {
     by: usize,
     key: Key,
     route: Route,
+    sent: Instant,
     at: Instant,
 }
 
@@ -243,16 +246,19 @@ impl Harness {
         &self.computers[by].remote
     }
 
-    fn logged(&self, by: usize, key: Key, route: Route) {
+    /// Logs a write whose request was sent at `sent` and has just been answered.
+    fn logged(&self, by: usize, key: Key, route: Route, sent: Instant) {
         lock(&self.log).push(Write {
             by,
             key,
             route,
+            sent,
             at: Instant::now(),
         });
     }
 
     fn create(&self, by: usize, meta: &NodeMeta, data: Option<&[u8]>) -> Res<Target> {
+        let sent = Instant::now();
         let written = match data {
             Some(d) => self
                 .remote(by)
@@ -263,6 +269,7 @@ impl Harness {
             by,
             (written.at().file_id, written.at().version),
             Route::Create,
+            sent,
         );
         lock(&self.created).push(written.at().file_id);
         lock(&self.docs).insert(
@@ -297,6 +304,7 @@ impl Harness {
         let mut target = self.doc(node)?.target;
         const TRIES: usize = 5;
         for attempt in 0..TRIES {
+            let sent = Instant::now();
             let result = match data {
                 Some(d) => self
                     .remote(by)
@@ -305,7 +313,12 @@ impl Harness {
             };
             match result {
                 Ok(written) => {
-                    self.logged(by, (written.at().file_id, written.at().version), route);
+                    self.logged(
+                        by,
+                        (written.at().file_id, written.at().version),
+                        route,
+                        sent,
+                    );
                     lock(&self.docs).insert(
                         node,
                         Doc {
@@ -336,6 +349,7 @@ impl Harness {
     /// `Ok(false)`: changed meanwhile (a conflict), left alone.
     fn delete(&self, by: usize, node: NodeId) -> Res<bool> {
         let at = self.doc(node)?.target.at;
+        let sent = Instant::now();
         match self.remote(by).delete(&doomed(&[at]))?.single() {
             Ok(_) => {}
             Err(RemoteError::VersionMismatch) => {
@@ -351,6 +365,7 @@ impl Harness {
             by,
             key: (at.file_id, tomb.version),
             route: Route::Delete,
+            sent,
             at: answered,
         });
         let meta = self.doc(node)?.meta;
@@ -395,6 +410,7 @@ impl Harness {
             })).collect::<Vec<_>>()
         });
         let remote = self.remote(by);
+        let sent = Instant::now();
         let answer: serde_json::Value = remote
             .client()
             .post(&format!("{}/hard-delete-batch", remote.files()), &body)?;
@@ -404,7 +420,7 @@ impl Harness {
                 return Err(format!("hard delete of {:?}: {result}", key.0).into());
             }
             if log {
-                self.logged(by, *key, Route::HardDeleteBatch);
+                self.logged(by, *key, Route::HardDeleteBatch, sent);
             }
         }
         Ok(())
@@ -495,7 +511,7 @@ impl Harness {
                 expected += 1;
                 match event {
                     Some(at) => late_ms.push(ms(*at, w.at)),
-                    None if c.in_gap(w.at) => gap += 1,
+                    None if c.in_gap(w) => gap += 1,
                     None => missed.push(format!(
                         "MISSED at {} (no event): {:?} v{} by {} via {}, {:.1?} before the check",
                         c.name,
@@ -547,7 +563,7 @@ impl Harness {
                             Some(w) => {
                                 other += 1;
                                 if !announced.contains_key(&key) {
-                                    if c.in_gap(w.at) {
+                                    if c.in_gap(w) {
                                         gap_rows += 1;
                                     } else {
                                         missed.push(format!(
