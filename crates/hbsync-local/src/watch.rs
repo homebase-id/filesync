@@ -23,7 +23,7 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::filter::Filter;
 use crate::journal::{CatchUp, catch_up, relpath_prefix};
-use crate::scan::{ScanOptions, ScanReport, Settle, rescan_entries, scan};
+use crate::scan::{ScanOptions, ScanReport, Settle, rescan, rescan_entries, scan};
 
 /// A coalesced set of changes from the watcher.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -678,6 +678,9 @@ pub struct LocalObserver {
     /// Large files left unhashed while they are written ([`Settle`]), each
     /// looked at again once it may have been quiet long enough.
     young: BTreeMap<RelPath, Waiting>,
+    /// Folders the state DB's owner moved itself ([`StateDb::moved`]), to read in full with
+    /// the next batch.
+    moved: Vec<RelPath>,
 }
 
 /// A file being written, to look at again.
@@ -770,6 +773,7 @@ impl LocalObserver {
             more: false,
             recheck: None,
             young: BTreeMap::new(),
+            moved: Vec::new(),
         }
     }
 
@@ -864,6 +868,9 @@ impl LocalObserver {
             }
         }
         let Some(watcher) = &self.watcher else {
+            // (Walked now and then by the caller: no events name a moved folder's old path.)
+            db.take_moved();
+            self.moved.clear();
             std::thread::sleep(timeout);
             return Ok(None);
         };
@@ -935,11 +942,15 @@ impl LocalObserver {
             dirs.extend(entries.drain(..).map(|e| e.parent().unwrap_or_default()));
         }
         let dirs: Vec<RelPath> = dirs.into_iter().collect();
+        // What the owner moved since the last batch is read in full with this one: events
+        // from before a move name the path the folder had (kept if the rescan fails).
+        self.moved.extend(db.take_moved());
         let report = if batch.rescan_all {
             scan(db, &self.root, &self.opts)?
         } else {
-            rescan_entries(db, &self.root, &dirs, &entries, &self.opts)?
+            rescan(db, &self.root, &dirs, &entries, &self.moved, &self.opts)?
         };
+        self.moved.clear();
         // Before anything else can fail: the scan's rows are written.
         self.note_young(&report, &[]);
         match position {

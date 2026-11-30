@@ -15,7 +15,7 @@
 //! 5. **One transaction** updates the `local` rows and marks every node whose local state changed
 //!    as dirty.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -149,6 +149,8 @@ pub fn scan(db: &mut StateDb, root: &Path, opts: &ScanOptions) -> Result<ScanRep
     )?;
     let plan = resolve(db, root, diff, opts, &mut report)?;
     apply(db, plan, &mut report)?;
+    // (Everything was read: what was noted as moved too.)
+    db.take_moved();
     Ok(report)
 }
 
@@ -180,6 +182,24 @@ pub fn rescan_entries(
     root: &Path,
     dirs: &[RelPath],
     entries: &[RelPath],
+    opts: &ScanOptions,
+) -> Result<ScanReport, StateError> {
+    rescan(db, root, dirs, entries, &[], opts)
+}
+
+/// [`rescan_entries`], and everything below each of `trees` read again: folders their owner
+/// itself just moved on disk, their rows with them. What changed below one shortly before
+/// its move is told by the watcher under the path it had then, where nothing is any more,
+/// and a listing of the folder it is in now doesn't go into it (still the folder on
+/// record): so all of it is walked once, one look an entry, nothing read but what changed.
+/// In the one identity pass with what the events name, as an item moved out of the tree
+/// or into it is told by them. One that isn't at its path any more is left out.
+pub fn rescan(
+    db: &mut StateDb,
+    root: &Path,
+    dirs: &[RelPath],
+    entries: &[RelPath],
+    trees: &[RelPath],
     opts: &ScanOptions,
 ) -> Result<ScanReport, StateError> {
     let mut dirs: BTreeSet<RelPath> = dirs.iter().cloned().collect();
@@ -294,7 +314,7 @@ pub fn rescan_entries(
     alone.retain(|p| !dirs.contains(&p.parent().unwrap_or_default()));
     let dirs: Vec<RelPath> = dirs.into_iter().collect();
     let mut report = ScanReport::default();
-    let mut diff = rescan_diff(db, root, &dirs, opts, &mut report)?;
+    let mut diff = rescan_diff(db, root, &dirs, trees, opts, &mut report)?;
     if !alone.is_empty() {
         // An entry below a folder the rescan walked in full (or found gone) is its too. So
         // is a new one below a folder whose row the rescan takes away (left out now: the
@@ -403,16 +423,20 @@ fn look_alone(
     true
 }
 
-/// The differences a rescan of `dirs` ([`rescan_dirs`]) finds.
+/// The differences a rescan of `dirs` ([`rescan_dirs`]) finds, and of `trees`, each walked in
+/// full ([`rescan`]).
 fn rescan_diff(
     db: &mut StateDb,
     root: &Path,
     dirs: &[RelPath],
+    trees: &[RelPath],
     opts: &ScanOptions,
     report: &mut ScanReport,
 ) -> Result<Diff, StateError> {
-    let mut targets = BTreeSet::new();
-    for dir in dirs {
+    // Each folder to look at, and whether all of it is walked.
+    let mut targets: BTreeMap<RelPath, bool> = BTreeMap::new();
+    let all = dirs.iter().map(|d| (d, false));
+    for (dir, whole) in all.chain(trees.iter().map(|t| (t, true))) {
         // Never look inside filtered folders (the client's own state, junk, ignored folders),
         // whoever reported them. Their parent's rescan notices one that just became filtered.
         if !opts.filter.path(dir, true).is_sync() {
@@ -420,17 +444,22 @@ fn rescan_diff(
         }
         // A folder the DB doesn't know yet is new: its parent's rescan finds it and walks it in
         // full (its own creation event may come in a later batch, or never).
-        let mut dir = real_dir_prefix(root, dir, &opts.filter);
-        while db.read(|s| known_folder(s, &dir))?.is_none() {
-            dir = dir.parent().unwrap_or_default();
+        let mut at = real_dir_prefix(root, dir, &opts.filter);
+        while db.read(|s| known_folder(s, &at))?.is_none() {
+            at = at.parent().unwrap_or_default();
         }
-        targets.insert(dir);
+        // One to walk in full that isn't there any more is left to what moved it since: the
+        // folder above it isn't read for it.
+        if whole && at != *dir {
+            continue;
+        }
+        *targets.entry(at).or_default() |= whole;
     }
 
     let mut diff = Diff::default();
     // Subtrees already walked in full; targets inside them are covered.
     let mut covered: Vec<RelPath> = Vec::new();
-    for dir in targets {
+    for (dir, whole) in targets {
         if covered.iter().any(|c| dir.starts_with(c)) {
             continue;
         }
@@ -450,7 +479,8 @@ fn rescan_diff(
                 if !is_child(path) {
                     return true; // inside a folder we already decided to walk in full
                 }
-                let unchanged = known_children.get(path) == Some(&(NodeKind::Folder, meta.file_id));
+                let unchanged =
+                    !whole && known_children.get(path) == Some(&(NodeKind::Folder, meta.file_id));
                 if !unchanged {
                     descended.push(path.clone());
                 }

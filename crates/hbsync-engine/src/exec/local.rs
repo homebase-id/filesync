@@ -408,6 +408,9 @@ impl Executor<'_> {
         if let Err(e) = self.disk.rename(self.db, &row.path, &target)? {
             return Ok(io_outcome(e));
         }
+        if row.kind == NodeKind::Folder {
+            self.db.moved(&target);
+        }
         // A new name that changes whether this device holds the bit (a launcher's on Linux)
         // gives the file what it holds now: none for a launcher, else the drive's (§1). The
         // name it had is the one at its place, as the view reads it.

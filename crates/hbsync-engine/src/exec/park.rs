@@ -102,6 +102,9 @@ pub(super) fn restore_parked(
     if let Err(e) = disk.rename(db, &row.path, to)? {
         return Ok(Err(e));
     }
+    if row.kind == NodeKind::Folder {
+        db.moved(to);
+    }
     let refreshed = renamed_row(disk.root(), row, to);
     db.write(|s| {
         s.folder().move_local_subtree(&row.path, to)?;

@@ -994,3 +994,105 @@ fn a_folder_that_is_gone_isnt_made_again_by_a_sync() -> R {
     assert_eq!(b.tree_text(""), a.tree_text(""));
     Ok(())
 }
+
+/// What changes below a folder just before the engine moves that folder (another device's
+/// move, carried out here) is read at the folder's new place: the watcher's events for it
+/// name the old place, where nothing is any more.
+#[test]
+fn a_change_below_a_folder_the_engine_then_moves_is_read() -> R {
+    use std::time::Duration;
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    let mut b = Client::new(&server, "b")?;
+    a.write("top/deep/in/kept.txt", "kept")?;
+    a.write("top/deep/in/going.txt", "going")?;
+    a.write("other/here.txt", "here")?;
+    a.sync()?;
+    b.sync()?;
+    let opts = b.engine.scan_options().clone();
+    let mut observer = hbsync_local::LocalObserver::start(&b.root, opts);
+    if !observer.has_watcher() {
+        return Ok(());
+    }
+    b.engine.start_up(&mut observer, "2026-10-08")?;
+
+    // On a, the folder moves. On b, before that move arrives, a file is made deep below the
+    // folder and another is deleted there: the watcher has both, nothing is recorded yet.
+    fs::rename(a.root.join("top"), a.root.join("other/top"))?;
+    a.sync()?;
+    b.write("top/deep/in/new.txt", "new")?;
+    fs::remove_file(b.root.join("top/deep/in/going.txt"))?;
+    std::thread::sleep(Duration::from_millis(200));
+    // The engine carries out a's move first, as a pass does that is woken by the drive.
+    let moved = b.engine.sync("2026-10-08", true)?;
+    assert!(
+        b.root.join("other/top/deep/in/new.txt").exists(),
+        "the folder didn't move: {moved:?} {:?}",
+        b.tree_text("")
+    );
+
+    // Now the watcher's events are recorded, as long as any come, and b syncs as the daemon
+    // does: without a walk.
+    let mut quiet = 0;
+    while quiet < 15 {
+        match b
+            .engine
+            .observe(&mut observer, Duration::from_millis(100))?
+        {
+            Some(_) => quiet = 0,
+            None => quiet += 1,
+        }
+    }
+    b.engine.sync("2026-10-08", true)?;
+    a.sync()?;
+    assert_eq!(a.tree_text(""), b.tree_text(""));
+    assert_eq!(a.read_text("other/top/deep/in/new.txt")?, "new");
+    Ok(())
+}
+
+/// A file the user moves out of a folder just before the engine moves that folder stays the
+/// node it was: a move on the drive, not a delete and a new file.
+#[test]
+fn a_file_moved_out_of_a_folder_the_engine_then_moves_stays_its_node() -> R {
+    use std::time::Duration;
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    let mut b = Client::new(&server, "b")?;
+    a.write("top/deep/in/big.txt", "big")?;
+    a.write("top/deep/in/kept.txt", "kept")?;
+    a.write("other/here.txt", "here")?;
+    a.sync()?;
+    b.sync()?;
+    let node = node_named(&server, "big.txt");
+    let opts = b.engine.scan_options().clone();
+    let mut observer = hbsync_local::LocalObserver::start(&b.root, opts);
+    if !observer.has_watcher() {
+        return Ok(());
+    }
+    b.engine.start_up(&mut observer, "2026-10-08")?;
+
+    fs::rename(a.root.join("top"), a.root.join("other/top"))?;
+    a.sync()?;
+    fs::rename(
+        b.root.join("top/deep/in/big.txt"),
+        b.root.join("other/big.txt"),
+    )?;
+    std::thread::sleep(Duration::from_millis(200));
+    b.engine.sync("2026-10-08", true)?;
+    let mut quiet = 0;
+    while quiet < 15 {
+        match b
+            .engine
+            .observe(&mut observer, Duration::from_millis(100))?
+        {
+            Some(_) => quiet = 0,
+            None => quiet += 1,
+        }
+    }
+    b.engine.sync("2026-10-08", true)?;
+    a.sync()?;
+    assert_eq!(a.tree_text(""), b.tree_text(""));
+    assert_eq!(a.read_text("other/big.txt")?, "big");
+    assert_eq!(node_named(&server, "big.txt"), node, "a new node");
+    Ok(())
+}

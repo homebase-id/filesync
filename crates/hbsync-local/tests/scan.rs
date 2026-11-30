@@ -260,6 +260,46 @@ fn a_rescan_below_an_item_aside_keeps_its_rows() -> R {
     Ok(())
 }
 
+/// A folder read in full ([`hbsync_local::rescan`]) shows what changed deep below it,
+/// where a listing stops at every folder still the one on record.
+#[test]
+fn a_tree_is_read_in_full() -> R {
+    let mut f = Fixture::new()?;
+    f.write("d/sub/deep/old.txt", b"old")?;
+    f.write("d/sub/deep/kept.txt", b"kept")?;
+    f.scan()?;
+    let root = f.root().to_path_buf();
+    f.write("d/sub/deep/new.txt", b"new")?;
+    fs::remove_file(root.join("d/sub/deep/old.txt"))?;
+
+    let listed = rescan_dirs(&mut f.db, &root, &[p("d")], &f.opts)?;
+    assert_eq!((listed.added, listed.removed), (0, 0), "{listed:?}");
+    let read = hbsync_local::rescan(&mut f.db, &root, &[], &[], &[p("d")], &f.opts)?;
+    assert_eq!((read.added, read.removed), (1, 1), "{read:?}");
+    assert!(
+        f.db.read(|s| s.get_local(&p("d/sub/deep/new.txt")))?
+            .is_some()
+    );
+    // A scan of everything leaves no folder noted as moved to read.
+    f.db.moved(&p("d"));
+    f.scan()?;
+    assert!(f.db.take_moved().is_empty());
+    Ok(())
+}
+
+/// A tree that isn't at its path any more is left out: the folder above it isn't read for it.
+#[test]
+fn a_tree_that_went_is_not_read() -> R {
+    let mut f = Fixture::new()?;
+    f.write("e/kept.txt", b"kept")?;
+    f.scan()?;
+    let root = f.root().to_path_buf();
+    f.write("new.txt", b"new")?;
+    let went = hbsync_local::rescan(&mut f.db, &root, &[], &[], &[p("gone/away")], &f.opts)?;
+    assert_eq!(went.added, 0, "{went:?}");
+    Ok(())
+}
+
 #[test]
 fn rename_keeps_node_without_rehash() -> R {
     let mut f = Fixture::new()?;

@@ -1022,6 +1022,9 @@ impl<'a> Executor<'a> {
             self.db.write(|s| s.folder().delete_parked(occupant.node))?;
             return Ok(Freed::Taken);
         }
+        if occupant.kind == NodeKind::Folder {
+            self.db.moved(&parked);
+        }
         if self.crash_here(CrashPoint::AfterParkRename) {
             return Ok(Freed::Taken);
         }
