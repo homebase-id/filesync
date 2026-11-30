@@ -127,6 +127,22 @@ impl Executor<'_> {
     }
 }
 
+/// Whether each of `rows` is still its node's synced version, as its base has it: a folder
+/// that has one, a file hashed to the bytes it synced with. Only that may a delete here
+/// unlink (sync semantics §7): one with no base, or changed since, is the only copy of
+/// something, whatever plan lists it.
+pub(super) fn synced(s: &hbsync_state::ReadTx<'_>, rows: &[LocalRow]) -> Result<bool, StateError> {
+    for r in rows {
+        let as_based = s.get_base(r.node)?.is_some_and(|b| {
+            r.kind == NodeKind::Folder || (r.hash.is_some() && b.local_hash == r.hash)
+        });
+        if !as_based {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// How a check looks at an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Look {

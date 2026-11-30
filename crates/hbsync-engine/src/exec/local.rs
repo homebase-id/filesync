@@ -533,6 +533,17 @@ impl Executor<'_> {
                 "the folder holds something the plan didn't expect",
             ));
         }
+        // Whatever the plan lists, only what was synced here goes (as recovery would judge it
+        // aside): the plan is the one thing that held this, and its own check is a debug one.
+        if !self.db.read(|s| synced(s, &rows))? {
+            tracing::warn!(
+                "{}: its delete here would take something never synced, or changed since: nothing goes",
+                row.path
+            );
+            return Ok(Outcome::stale(
+                "the folder holds something that isn't synced",
+            ));
+        }
         // The item itself must be as its row has it (a folder's contents are checked aside).
         if !self.on_disk_unchanged(&row) {
             return Ok(rescan(&mut self.report, &row.path));
