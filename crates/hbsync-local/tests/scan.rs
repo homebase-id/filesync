@@ -261,7 +261,7 @@ fn a_rescan_below_an_item_aside_keeps_its_rows() -> R {
 }
 
 /// A folder read in full ([`hbsync_local::rescan_trees`]) shows what changed deep below it,
-/// where a listing stops at every folder still the one on record (filesync #532).
+/// where a listing stops at every folder still the one on record.
 #[test]
 fn a_tree_is_read_in_full() -> R {
     let mut f = Fixture::new()?;

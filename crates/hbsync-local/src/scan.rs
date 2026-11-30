@@ -15,7 +15,7 @@
 //! 5. **One transaction** updates the `local` rows and marks every node whose local state changed
 //!    as dirty.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -167,25 +167,6 @@ pub fn rescan_dirs(
     rescan_entries(db, root, dirs, &[], opts)
 }
 
-/// Reads everything below each of `trees` again: folders the caller itself just moved on
-/// disk, their rows with them. What changed below one shortly before its move is told by the
-/// watcher under the path it had then, where nothing is any more, and a listing of the
-/// folder it is in now doesn't go into it (still the folder on record): so all of it is
-/// walked once, one look an entry, nothing read but what changed (filesync #532). One that
-/// isn't at its path any more is left out.
-pub fn rescan_trees(
-    db: &mut StateDb,
-    root: &Path,
-    trees: &[RelPath],
-    opts: &ScanOptions,
-) -> Result<ScanReport, StateError> {
-    let mut report = ScanReport::default();
-    let diff = rescan_diff(db, root, trees, true, opts, &mut report)?;
-    let plan = resolve(db, root, diff, opts, &mut report)?;
-    apply(db, plan, &mut report)?;
-    Ok(report)
-}
-
 /// [`rescan_dirs`] for `dirs`, and a look at each of `entries` by itself (what a watcher's
 /// events name, all of them: both names of a rename): one `stat` and one row instead of the
 /// whole folder. An entry is looked at alone only where that can't mistake anything: a file
@@ -199,6 +180,34 @@ pub fn rescan_entries(
     root: &Path,
     dirs: &[RelPath],
     entries: &[RelPath],
+    opts: &ScanOptions,
+) -> Result<ScanReport, StateError> {
+    rescan(db, root, dirs, entries, &[], opts)
+}
+
+/// Reads everything below each of `trees` again ([`rescan`]).
+pub fn rescan_trees(
+    db: &mut StateDb,
+    root: &Path,
+    trees: &[RelPath],
+    opts: &ScanOptions,
+) -> Result<ScanReport, StateError> {
+    rescan(db, root, &[], &[], trees, opts)
+}
+
+/// [`rescan_entries`], and everything below each of `trees` read again: folders their owner
+/// itself just moved on disk, their rows with them. What changed below one shortly before
+/// its move is told by the watcher under the path it had then, where nothing is any more,
+/// and a listing of the folder it is in now doesn't go into it (still the folder on
+/// record): so all of it is walked once, one look an entry, nothing read but what changed.
+/// In the one identity pass with what the events name, as an item moved out of the tree
+/// or into it is told by them. One that isn't at its path any more is left out.
+pub(crate) fn rescan(
+    db: &mut StateDb,
+    root: &Path,
+    dirs: &[RelPath],
+    entries: &[RelPath],
+    trees: &[RelPath],
     opts: &ScanOptions,
 ) -> Result<ScanReport, StateError> {
     let mut dirs: BTreeSet<RelPath> = dirs.iter().cloned().collect();
@@ -313,7 +322,7 @@ pub fn rescan_entries(
     alone.retain(|p| !dirs.contains(&p.parent().unwrap_or_default()));
     let dirs: Vec<RelPath> = dirs.into_iter().collect();
     let mut report = ScanReport::default();
-    let mut diff = rescan_diff(db, root, &dirs, false, opts, &mut report)?;
+    let mut diff = rescan_diff(db, root, &dirs, trees, opts, &mut report)?;
     if !alone.is_empty() {
         // An entry below a folder the rescan walked in full (or found gone) is its too. So
         // is a new one below a folder whose row the rescan takes away (left out now: the
@@ -422,18 +431,20 @@ fn look_alone(
     true
 }
 
-/// The differences a rescan of `dirs` ([`rescan_dirs`]) finds; with `whole`, each of them
-/// walked in full ([`rescan_trees`]).
+/// The differences a rescan of `dirs` ([`rescan_dirs`]) finds, and of `trees`, each walked in
+/// full ([`rescan`]).
 fn rescan_diff(
     db: &mut StateDb,
     root: &Path,
     dirs: &[RelPath],
-    whole: bool,
+    trees: &[RelPath],
     opts: &ScanOptions,
     report: &mut ScanReport,
 ) -> Result<Diff, StateError> {
-    let mut targets = BTreeSet::new();
-    for dir in dirs {
+    // Each folder to look at, and whether all of it is walked.
+    let mut targets: BTreeMap<RelPath, bool> = BTreeMap::new();
+    let all = dirs.iter().map(|d| (d, false));
+    for (dir, whole) in all.chain(trees.iter().map(|t| (t, true))) {
         // Never look inside filtered folders (the client's own state, junk, ignored folders),
         // whoever reported them. Their parent's rescan notices one that just became filtered.
         if !opts.filter.path(dir, true).is_sync() {
@@ -450,13 +461,13 @@ fn rescan_diff(
         if whole && at != *dir {
             continue;
         }
-        targets.insert(at);
+        *targets.entry(at).or_default() |= whole;
     }
 
     let mut diff = Diff::default();
     // Subtrees already walked in full; targets inside them are covered.
     let mut covered: Vec<RelPath> = Vec::new();
-    for dir in targets {
+    for (dir, whole) in targets {
         if covered.iter().any(|c| dir.starts_with(c)) {
             continue;
         }

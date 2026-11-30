@@ -5,9 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hbsync_local::{
-    CatchUp, Debounce, LocalObserver, ScanOptions, ScanReport, rescan_dirs, rescan_trees, scan,
-};
+use hbsync_local::{CatchUp, Debounce, LocalObserver, ScanOptions, ScanReport, rescan_dirs, scan};
 use hbsync_remote::Remote;
 use hbsync_state::{DirtyCursor, FolderKind, Mark, StateDb, StateError, keys};
 use hbsync_types::activity::Synced;
@@ -981,7 +979,6 @@ impl Engine {
         self.rescan_records()?;
         let placed = recover(&mut self.db, &self.cfg.folder)?;
         self.after_placements(placed, report)?;
-        self.read_moved()?;
         let folder = Some(self.db.folder());
         report.feed = match pulled {
             Pull::Done(feed) => feed,
@@ -1267,18 +1264,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Reads the folders this engine moved here since it last did (a move from the drive
-    /// carried out, an item parked or given its name back) in full where they are now
-    /// ([`rescan_trees`]).
-    fn read_moved(&mut self) -> Result<(), EngineError> {
-        let moved = self.db.take_moved();
-        if !moved.is_empty() {
-            let root = &self.cfg.folder.root;
-            rescan_trees(&mut self.db, root, &moved, &self.scan_opts)?;
-        }
-        Ok(())
-    }
-
     /// Rescans the folders that downloads and folders being placed go into (their records), and
     /// those their nodes' items are in now (an old version a download replaced from another
     /// folder went aside), so recovery judges what is on disk: an item put in place but
@@ -1492,7 +1477,6 @@ impl Engine {
                 &self.scan_opts,
             )?;
         }
-        self.read_moved()?;
         match exec.stopped {
             None => {}
             Some(Stopped::Requested) => {

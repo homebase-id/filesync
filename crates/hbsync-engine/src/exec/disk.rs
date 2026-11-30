@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use hbsync_local::layout;
 use hbsync_platform::{RelPath, ops, tags};
 use hbsync_state::{FolderTx, StateDb, StateError};
-use hbsync_types::{NodeKind, Tags};
+use hbsync_types::Tags;
 
 use super::{FailPoint, Hooks};
 use crate::folder::FolderCtx;
@@ -126,20 +126,14 @@ impl<'a> Disk<'a> {
         put_ordered(db, &self.abs(path), put)
     }
 
-    /// Renames `from`, a `kind`, to `to` on disk, never over anything ([`rename_ordered`]). A
-    /// folder is read again at `to` before the next plan ([`StateDb::moved`]).
+    /// Renames `from` to `to` on disk, never over anything ([`rename_ordered`]).
     pub(super) fn rename(
         &self,
         db: &mut StateDb,
         from: &RelPath,
         to: &RelPath,
-        kind: NodeKind,
     ) -> Result<io::Result<()>, StateError> {
-        let renamed = rename_ordered(db, &self.abs(from), &self.abs(to))?;
-        if renamed.is_ok() && kind == NodeKind::Folder {
-            db.moved(to);
-        }
-        Ok(renamed)
+        rename_ordered(db, &self.abs(from), &self.abs(to))
     }
 
     /// The folder a read-only folder's changes move out to (§13), checked once a run before

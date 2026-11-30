@@ -99,8 +99,11 @@ pub(super) fn restore_parked(
     row: &LocalRow,
     to: &RelPath,
 ) -> Result<io::Result<LocalRow>, StateError> {
-    if let Err(e) = disk.rename(db, &row.path, to, row.kind)? {
+    if let Err(e) = disk.rename(db, &row.path, to)? {
         return Ok(Err(e));
+    }
+    if row.kind == NodeKind::Folder {
+        db.moved(to);
     }
     let refreshed = renamed_row(disk.root(), row, to);
     db.write(|s| {

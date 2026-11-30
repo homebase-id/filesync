@@ -1018,13 +1018,12 @@ impl<'a> Executor<'a> {
         // reach the remote as a rename.
         self.disk
             .write_durable(self.db, |s| s.put_parked(occupant.node, &occupant.path))?;
-        if self
-            .disk
-            .rename(self.db, &occupant.path, &parked, occupant.kind)?
-            .is_err()
-        {
+        if self.disk.rename(self.db, &occupant.path, &parked)?.is_err() {
             self.db.write(|s| s.folder().delete_parked(occupant.node))?;
             return Ok(Freed::Taken);
+        }
+        if occupant.kind == NodeKind::Folder {
+            self.db.moved(&parked);
         }
         if self.crash_here(CrashPoint::AfterParkRename) {
             return Ok(Freed::Taken);

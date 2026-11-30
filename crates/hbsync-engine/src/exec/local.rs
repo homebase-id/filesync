@@ -36,7 +36,7 @@ impl Executor<'_> {
         // scan mistaking it for the user renaming the original.
         self.disk
             .write_durable(self.db, |s| s.put_fork(node, new_node, &target))?;
-        if let Err(e) = self.disk.rename(self.db, &row.path, &target, row.kind)? {
+        if let Err(e) = self.disk.rename(self.db, &row.path, &target)? {
             self.db.write(|s| s.folder().delete_fork(node))?;
             return Ok(io_outcome(e));
         }
@@ -405,8 +405,11 @@ impl Executor<'_> {
         if !self.free_target_for(&target, &mut row)? {
             return Ok(Outcome::Retry("name taken".into()));
         }
-        if let Err(e) = self.disk.rename(self.db, &row.path, &target, row.kind)? {
+        if let Err(e) = self.disk.rename(self.db, &row.path, &target)? {
             return Ok(io_outcome(e));
+        }
+        if row.kind == NodeKind::Folder {
+            self.db.moved(&target);
         }
         // A new name that changes whether this device holds the bit (a launcher's on Linux)
         // gives the file what it holds now: none for a launcher, else the drive's (§1). The
@@ -618,7 +621,7 @@ impl Executor<'_> {
         for (r, original) in parked {
             if let Some(to) = release_place(self.db, self.folder, &original, true)? {
                 // Best effort: if it fails, the item keeps its name and the scan finds it there.
-                let _ = self.disk.rename(self.db, &r.path, &to, r.kind)?;
+                let _ = self.disk.rename(self.db, &r.path, &to)?;
             }
         }
         self.report

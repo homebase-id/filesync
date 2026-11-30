@@ -743,8 +743,8 @@ impl StateDb {
     }
 
     /// The folder now at `to` was just moved there on disk by this connection's owner, its rows
-    /// with it: the owner reads all of it again there ([`StateDb::take_moved`]) before it plans
-    /// from its rows.
+    /// with it: what watches the folder reads all of it again there
+    /// ([`StateDb::take_moved`]), as its events from before the move name the path it had.
     pub fn moved(&mut self, to: &RelPath) {
         self.moved.push(to.clone());
     }
