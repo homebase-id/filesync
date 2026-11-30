@@ -104,6 +104,18 @@ impl Harness {
         Ok((report, moved))
     }
 
+    /// The base of `node` as synced in `state`, a file's bytes here being the ones it says.
+    fn synced_as(&mut self, node: NodeId, state: NodeState) -> R {
+        let local_hash = state.content.as_ref().map(|c| c.hash);
+        self.db.write(|s| {
+            s.folder().put_base(&BaseRow {
+                local_hash,
+                ..BaseRow::new(node, state, some_version())
+            })
+        })?;
+        Ok(())
+    }
+
     fn base(&mut self, node: NodeId) -> Result<Option<BaseRow>, StateError> {
         self.db.read(|s| s.get_base(node))
     }
@@ -432,6 +444,8 @@ fn a_forget_whose_folder_still_holds_what_was_to_move_out_takes_nothing() -> R {
     h.local_folder("d", d)?;
     h.local_file("d/f", f, b"f")?;
     h.local_file("d/g", g, b"g")?;
+    h.synced_as(d, NodeState::folder(NodeId::ROOT, "d"))?;
+    h.synced_as(g, NodeState::file(d, "g", h.content(b"g")))?;
     let mut expected = vec![d, g];
     expected.sort();
     let forget = Op::Forget {
@@ -5852,5 +5866,136 @@ fn a_placement_stays_while_its_old_version_aside_cant_be_read() -> R {
     }
     assert_eq!(h.records()?.len(), 1, "kept");
     assert!(h.base(node)?.is_some());
+    Ok(())
+}
+
+/// A folder `d` synced with the file `d/a`, and their nodes.
+fn a_synced_folder(h: &mut Harness) -> Result<(NodeId, NodeId), Box<dyn std::error::Error>> {
+    let (d, a) = (NodeId::new(), NodeId::new());
+    h.local_folder("d", d)?;
+    h.local_file("d/a", a, b"A")?;
+    h.synced_as(d, NodeState::folder(NodeId::ROOT, "d"))?;
+    h.synced_as(a, NodeState::file(d, "a", h.content(b"A")))?;
+    Ok((d, a))
+}
+
+/// Whether `report` skipped its one operation as listing what isn't synced.
+fn skipped_as_unsynced(report: &ExecReport) -> bool {
+    matches!(&report.skipped[..], [(_, Skip::Stale(why))] if why.contains("isn't synced"))
+}
+
+/// A delete here takes nothing where its plan lists an item that was never synced (no base):
+/// sync semantics §7.
+#[test]
+fn a_delete_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    let new = NodeId::new();
+    h.local_file("d/new", new, b"only here")?;
+    // As the scan records a new file: hashed when it is sent.
+    h.db.write(|s| {
+        let row = s.local_by_node(new)?.expect("its row");
+        s.folder().put_local(&LocalRow {
+            hash: None,
+            send_hash: true,
+            ..row
+        })
+    })?;
+    let mut subtree = vec![d, a, new];
+    subtree.sort();
+    let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/new")?)?, b"only here");
+    assert!(h.at("d/a")?.exists(), "nothing of the folder went");
+    assert!(report.rescan.is_empty(), "a scan wouldn't hash it");
+    Ok(())
+}
+
+/// Nor does a forget (§10), which deletes here the same way.
+#[test]
+fn a_forget_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    let new = NodeId::new();
+    h.local_file("d/new", new, b"only here")?;
+    let mut subtree = vec![d, a, new];
+    subtree.sort();
+    let report = h.run(vec![Op::Forget { node: d, subtree }])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/new")?)?, b"only here");
+    Ok(())
+}
+
+/// Nor where it lists a file in the folder whose row has no hash (changed, not hashed yet): its
+/// metadata alone would pass the delete's own checks.
+#[test]
+fn a_delete_whose_plan_lists_a_file_not_hashed_takes_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    h.db.write(|s| {
+        let row = s.local_by_node(a)?.expect("its row");
+        s.folder().put_local(&LocalRow { hash: None, ..row })
+    })?;
+    let mut subtree = vec![d, a];
+    subtree.sort();
+    let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert!(h.at("d/a")?.exists());
+    assert_eq!(report.rescan, [RelPath::new("d")?], "read again first");
+    Ok(())
+}
+
+/// Nor where it lists a file whose bytes aren't the ones it synced with (an edit here).
+#[test]
+fn a_delete_whose_plan_lists_a_file_edited_here_takes_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    h.local_file("d/a", a, b"A, edited here")?;
+    let mut subtree = vec![d, a];
+    subtree.sort();
+    let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/a")?)?, b"A, edited here");
+    Ok(())
+}
+
+/// A file whose base has no local hash yet (a wanted base an item was adopted for) is synced
+/// while its bytes are the base's content, and isn't once they are others.
+#[test]
+fn a_delete_judges_a_base_with_no_local_hash_by_its_content() -> R {
+    let mut h = Harness::new()?;
+    let a = NodeId::new();
+    h.local_file("a", a, b"other bytes")?;
+    let state = NodeState::file(NodeId::ROOT, "a", h.content(b"A"));
+    h.db.write(|s| s.folder().put_base(&BaseRow::new(a, state, some_version())))?;
+    let delete = Op::LocalDelete {
+        node: a,
+        subtree: vec![a],
+    };
+    let report = h.run(vec![delete.clone()])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("a")?)?, b"other bytes");
+
+    h.local_file("a", a, b"A")?;
+    let report = h.run(vec![delete])?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(!h.at("a")?.exists());
+    Ok(())
+}
+
+/// A read-only folder's delete isn't asked this: its plan lets go of what the drive holds,
+/// synced here or not (§13).
+#[test]
+fn a_read_only_folders_delete_takes_what_its_plan_lists() -> R {
+    let mut h = Harness::new()?;
+    let _out = read_only(&mut h)?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    let new = NodeId::new();
+    h.local_file("d/new", new, b"as the drive has it")?;
+    let mut subtree = vec![d, a, new];
+    subtree.sort();
+    let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(!h.at("d")?.exists());
     Ok(())
 }

@@ -520,7 +520,10 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   computer, an item removed on the drive (or moved where this device doesn't sync it, §10) is
   deleted here outright, and nothing is kept: it is renamed into `.hbsync/aside/` (one rename,
   on its volume), checked there to be exactly what the plan saw, then unlinked, and its rows and
-  bases go in the commit after. A file is checked by its size and mtime and, where ids are
+  bases go in the commit after. Only what is synced here goes: an item the plan lists with no
+  base, or a file whose bytes here aren't its base's, stops the delete before anything moves,
+  for the next plan (not in a read-only folder, §13, whose plan also lets go of what the drive
+  holds). A file is checked by its size and mtime and, where ids are
   stable, its id (its ctime moved with the rename), and also by its hash where those can't prove
   its bytes: a volume whose mtimes are coarse or whose ids aren't stable (FAT, exFAT, HFS+, ext2
   and ext3, a network or FUSE volume; probed once per folder). A folder is first looked at where
@@ -537,8 +540,8 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   item goes back under its own name, never its temporary one, and its parking record goes. While
   an item is aside, the scan keeps its rows, and the folders it is in, for it to come back to.
   What the drive removed stays in Recently deleted for 30 days; a restore downloads
-  it again. Cost per file: a rename and an unlink, a stat more than the guard's, and on such
-  volumes a read of its bytes; per folder, one walk more (two in all: in place, then aside).
+  it again. Cost per file: a rename and an unlink, a stat more than the guard's, a read of its
+  base, and on such volumes a read of its bytes; per folder, one walk more (two in all: in place, then aside).
   Accepted: an app that opened a file before the rename and writes to it in the microseconds
   between the last check and the unlink loses that write (any delete has this window; Windows
   refuses the rename while a file is open without delete sharing). Simulator:

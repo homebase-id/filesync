@@ -533,6 +533,31 @@ impl Executor<'_> {
                 "the folder holds something the plan didn't expect",
             ));
         }
+        // Whatever the plan lists, only what is synced here goes (§7): an item with no base, or
+        // changed since, is the only copy of something, and the plan's own check is a debug one.
+        // Not in a read-only folder, whose plan also lets go of what the drive holds (§13).
+        if self.folder.read_only.is_none()
+            && let Some((unsynced, why)) = self.db.read(|s| unsynced(s, &rows))?
+        {
+            tracing::warn!(
+                "{}: not deleted here: the plan lists {}, {why}",
+                row.path,
+                unsynced.path
+            );
+            // Files not hashed are read again first (§6.3), as the delete of one alone asks:
+            // not a new one, hashed as it is sent.
+            let unhashed =
+                |r: &&LocalRow| r.kind == NodeKind::File && r.hash.is_none() && !r.send_hash;
+            let mut dirs: Vec<RelPath> = (rows.iter().filter(unhashed))
+                .map(|r| r.path.parent().unwrap_or_default())
+                .collect();
+            dirs.dedup();
+            self.report.rescan.extend(dirs);
+            return Ok(Outcome::stale(format!(
+                "{} isn't synced ({why})",
+                unsynced.path
+            )));
+        }
         // The item itself must be as its row has it (a folder's contents are checked aside).
         if !self.on_disk_unchanged(&row) {
             return Ok(rescan(&mut self.report, &row.path));

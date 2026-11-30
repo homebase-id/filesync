@@ -36,10 +36,11 @@ pub(super) struct Checked<'r> {
 
 impl Executor<'_> {
     /// Deletes the item of `row`, with what is below it (`rows`, its subtree's rows in walk
-    /// order, `row`'s first), still as the plan saw it here (the caller checked the item): a
-    /// folder first looked at in place (what changed, what stays here: then it doesn't move),
-    /// then moved aside, checked there, unlinked. `whole`: one that holds what stays here is
-    /// left ([`Deleted::Holding`]); otherwise that, too, is something the plan didn't see. An
+    /// order, `row`'s first), still as the plan saw it here (the caller checked the item and,
+    /// but in a read-only folder, that none of it is [`unsynced`]): a folder first looked at
+    /// in place (what changed, what stays here: then it doesn't move), then moved aside,
+    /// checked there, unlinked. `whole`: one that holds what stays here is left
+    /// ([`Deleted::Holding`]); otherwise that, too, is something the plan didn't see. An
     /// [`Outcome`] where it didn't go aside, or the run stops ([`CrashPoint::AfterAside`]).
     pub(super) fn delete_item(
         &mut self,
@@ -125,6 +126,33 @@ impl Executor<'_> {
             unlink_checked(self.db, &self.disk, aside, c);
         }
     }
+}
+
+/// The first of `rows` that isn't the version its base records, with why: one with no base
+/// or of another kind, a file not hashed, or hashed to other bytes than it synced with (the
+/// base's local hash; its content's where it has none yet: a wanted base an item was adopted
+/// for). What the simulator holds every unlink to.
+pub(super) fn unsynced<'a>(
+    s: &ReadTx<'_>,
+    rows: &'a [LocalRow],
+) -> Result<Option<(&'a LocalRow, &'static str)>, StateError> {
+    for r in rows {
+        let why = match (s.get_base(r.node)?, r.kind, r.hash) {
+            (None, ..) => "never synced",
+            (Some(b), ..) if b.state.kind != r.kind => "changed since it synced",
+            (Some(_), NodeKind::Folder, _) => continue,
+            (Some(_), NodeKind::File, None) => "not hashed yet",
+            (Some(b), NodeKind::File, Some(hash)) => {
+                let synced_as = b.local_hash.or(b.state.content.map(|c| c.hash));
+                if synced_as == Some(hash) {
+                    continue;
+                }
+                "changed since it synced"
+            }
+        };
+        return Ok(Some((r, why)));
+    }
+    Ok(None)
 }
 
 /// How a check looks at an item.
