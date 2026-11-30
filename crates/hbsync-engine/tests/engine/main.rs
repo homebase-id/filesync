@@ -23,6 +23,42 @@ use common::{Client, conflicted, gone_unheard, node_named, server};
 
 type R = Result<(), Box<dyn std::error::Error>>;
 
+/// What a user does while a sync is on its way: a hook for a client's
+/// `EngineConfig::after_plan` that, once armed, renames `from` to `to` in the client's
+/// folder (set into the slot once the client is made), after a plan is made and before it
+/// runs. Returns the hook, the switch that arms it and the slot.
+#[allow(clippy::type_complexity)]
+fn moving_meanwhile(
+    from: &'static str,
+    to: &'static str,
+) -> (
+    hbsync_engine::testkit::AfterPlan,
+    Arc<AtomicBool>,
+    Arc<Mutex<Option<std::path::PathBuf>>>,
+) {
+    let armed = Arc::new(AtomicBool::new(false));
+    let root: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::default();
+    let (once, at) = (Arc::clone(&armed), Arc::clone(&root));
+    let hook = hbsync_engine::testkit::AfterPlan(Arc::new(move || {
+        if once.swap(false, Ordering::SeqCst) {
+            let root = at.lock().ok().and_then(|r| r.clone());
+            let root = root.unwrap_or_else(|| panic!("no folder set"));
+            fs::rename(root.join(from), root.join(to)).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }));
+    (hook, armed, root)
+}
+
+/// What `reports` say was sent up or removed on the drive: the paths.
+fn sent_or_removed(reports: &[hbsync_engine::SyncReport]) -> Vec<String> {
+    use hbsync_types::activity::SyncedKind::{DeletedRemotely, Uploaded};
+    let synced = reports.iter().flat_map(|r| &r.synced);
+    synced
+        .filter(|s| matches!(s.kind, Uploaded | DeletedRemotely))
+        .map(|s| format!("{:?} {}", s.kind, s.path))
+        .collect()
+}
+
 /// Every file of `server`'s drive at its version, marked live or in Recently deleted: the
 /// same before and after means nothing was written there (no change, removal, restore or
 /// delete for good).

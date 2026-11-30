@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hbsync_local::{CatchUp, Debounce, LocalObserver, ScanOptions, ScanReport, rescan_dirs, scan};
+use hbsync_local::{
+    CatchUp, Debounce, LocalObserver, ScanOptions, ScanReport, look_again, rescan_dirs, scan,
+};
 use hbsync_remote::Remote;
 use hbsync_state::{DirtyCursor, FolderKind, Mark, StateDb, StateError, keys};
 use hbsync_types::activity::Synced;
@@ -1486,7 +1488,8 @@ impl Engine {
             .write(|s| s.folder().add_synced(&synced, activity::KEEP))?;
         report.synced.extend(synced);
         if !exec.rescan.is_empty() {
-            rescan_dirs(
+            // (Not what is gone from them: the observer tells where it went.)
+            look_again(
                 &mut self.db,
                 &self.cfg.folder.root,
                 &exec.rescan,

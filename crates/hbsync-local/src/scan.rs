@@ -169,6 +169,29 @@ pub fn rescan_dirs(
     rescan_entries(db, root, dirs, &[], opts)
 }
 
+/// [`rescan_dirs`] for one who has no word of what happened in `dirs` (the engine, after an
+/// operation found an item not as recorded): what the folders show is taken, unless a row
+/// of theirs is gone and this look doesn't find it again. Where it went is the observer's to
+/// tell, in one identity pass (a watcher's events name both ends of a move, a walk sees
+/// both): taken as gone here, a folder moved meanwhile is a new one where it is found next,
+/// and all in it is sent again. Then nothing of this look is taken (`None`), and the rows
+/// stay for that pass.
+pub fn look_again(
+    db: &mut StateDb,
+    root: &Path,
+    dirs: &[RelPath],
+    opts: &ScanOptions,
+) -> Result<Option<ScanReport>, StateError> {
+    let mut report = ScanReport::default();
+    let diff = rescan_diff(db, root, dirs, &[], opts, &mut report)?;
+    let plan = resolve(db, root, diff, opts, &mut report)?;
+    if report.removed > 0 {
+        return Ok(None);
+    }
+    apply(db, plan, &mut report)?;
+    Ok(Some(report))
+}
+
 /// [`rescan_dirs`] for `dirs`, and a look at each of `entries` by itself (what a watcher's
 /// events name, all of them: both names of a rename): one `stat` and one row instead of the
 /// whole folder. An entry is looked at alone only where that can't mistake anything: a file

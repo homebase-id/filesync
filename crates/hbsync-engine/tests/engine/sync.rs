@@ -1096,3 +1096,50 @@ fn a_file_moved_out_of_a_folder_the_engine_then_moves_stays_its_node() -> R {
     assert_eq!(node_named(&server, "big.txt"), node, "a new node");
     Ok(())
 }
+
+/// A folder moved here while a sync works in it (its plan holds a download into it and one
+/// over a file of it) stays the folder it was: the operations find it gone from its place and
+/// are left, the look at that place takes nothing as gone, and once the move is seen it goes
+/// up as a move. The downloads then land where the folder is. Nothing in it is sent again,
+/// and nothing comes back at its old place. (The look took the folder as deleted here: all in
+/// it was removed on the drive and uploaded again from where it was found, and what the other
+/// device had changed came back at the old place.)
+#[test]
+fn a_folder_moved_while_its_sync_works_in_it_stays_the_folder() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("d/sub/in/f0.txt", "f0")?;
+    a.write("d/sub/g0.txt", "g0")?;
+    a.write("d/sub/g1.txt", "g1")?;
+    a.write("e/keep.txt", "k")?;
+    a.sync()?;
+    let (hook, armed, root) = moving_meanwhile("d/sub", "e/sub");
+    let mut b = Client::with_config(&server, "b", move |cfg| {
+        cfg.after_plan = Some(hook.clone());
+    })?;
+    *root.lock().map_err(|_| "poisoned")? = Some(b.root.clone());
+    b.sync()?;
+
+    a.write("d/sub/in/new.txt", "new")?;
+    a.write("d/sub/g0.txt", "g0 edited")?;
+    a.sync()?;
+    armed.store(true, Ordering::SeqCst);
+    let reports = [b.sync()?, b.sync()?];
+    assert!(!armed.load(Ordering::SeqCst), "the folder wasn't moved");
+    assert_eq!(sent_or_removed(&reports), [] as [&str; 0]);
+    a.sync()?;
+    let moved = [
+        "d/",
+        "e/",
+        "e/keep.txt = k",
+        "e/sub/",
+        "e/sub/g0.txt = g0 edited",
+        "e/sub/g1.txt = g1",
+        "e/sub/in/",
+        "e/sub/in/f0.txt = f0",
+        "e/sub/in/new.txt = new",
+    ];
+    assert_eq!(b.tree_text(""), moved);
+    assert_eq!(a.tree_text(""), moved);
+    Ok(())
+}
