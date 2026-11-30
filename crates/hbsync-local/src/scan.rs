@@ -149,6 +149,8 @@ pub fn scan(db: &mut StateDb, root: &Path, opts: &ScanOptions) -> Result<ScanRep
     )?;
     let plan = resolve(db, root, diff, opts, &mut report)?;
     apply(db, plan, &mut report)?;
+    // (Everything was read: what was noted as moved too.)
+    db.take_moved();
     Ok(report)
 }
 
@@ -185,16 +187,6 @@ pub fn rescan_entries(
     rescan(db, root, dirs, entries, &[], opts)
 }
 
-/// Reads everything below each of `trees` again ([`rescan`]).
-pub fn rescan_trees(
-    db: &mut StateDb,
-    root: &Path,
-    trees: &[RelPath],
-    opts: &ScanOptions,
-) -> Result<ScanReport, StateError> {
-    rescan(db, root, &[], &[], trees, opts)
-}
-
 /// [`rescan_entries`], and everything below each of `trees` read again: folders their owner
 /// itself just moved on disk, their rows with them. What changed below one shortly before
 /// its move is told by the watcher under the path it had then, where nothing is any more,
@@ -202,7 +194,7 @@ pub fn rescan_trees(
 /// record): so all of it is walked once, one look an entry, nothing read but what changed.
 /// In the one identity pass with what the events name, as an item moved out of the tree
 /// or into it is told by them. One that isn't at its path any more is left out.
-pub(crate) fn rescan(
+pub fn rescan(
     db: &mut StateDb,
     root: &Path,
     dirs: &[RelPath],
