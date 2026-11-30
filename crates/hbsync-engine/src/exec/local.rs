@@ -544,12 +544,15 @@ impl Executor<'_> {
                 row.path,
                 unsynced.path
             );
-            // A file not hashed is read again first (§6.3), as the delete of one alone asks.
-            if unsynced.kind == NodeKind::File && unsynced.hash.is_none() {
-                self.report
-                    .rescan
-                    .push(unsynced.path.parent().unwrap_or_default());
-            }
+            // Files not hashed are read again first (§6.3), as the delete of one alone asks:
+            // not a new one, hashed as it is sent.
+            let unhashed =
+                |r: &&LocalRow| r.kind == NodeKind::File && r.hash.is_none() && !r.send_hash;
+            let mut dirs: Vec<RelPath> = (rows.iter().filter(unhashed))
+                .map(|r| r.path.parent().unwrap_or_default())
+                .collect();
+            dirs.dedup();
+            self.report.rescan.extend(dirs);
             return Ok(Outcome::stale(format!(
                 "{} isn't synced ({why})",
                 unsynced.path

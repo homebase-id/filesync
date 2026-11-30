@@ -5892,12 +5892,22 @@ fn a_delete_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
     let (d, a) = a_synced_folder(&mut h)?;
     let new = NodeId::new();
     h.local_file("d/new", new, b"only here")?;
+    // As the scan records a new file: hashed when it is sent.
+    h.db.write(|s| {
+        let row = s.local_by_node(new)?.expect("its row");
+        s.folder().put_local(&LocalRow {
+            hash: None,
+            send_hash: true,
+            ..row
+        })
+    })?;
     let mut subtree = vec![d, a, new];
     subtree.sort();
     let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
     assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
     assert_eq!(fs::read(h.at("d/new")?)?, b"only here");
     assert!(h.at("d/a")?.exists(), "nothing of the folder went");
+    assert!(report.rescan.is_empty(), "a scan wouldn't hash it");
     Ok(())
 }
 
