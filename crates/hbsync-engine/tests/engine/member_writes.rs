@@ -349,56 +349,29 @@ fn a_members_conflict_copy_and_move_reach_the_sharer() -> R {
 }
 
 /// A folder a member moves, between two folders shared for editing, while its sync works in
-/// it: the move reaches the sharer as a move. (The folder was taken as deleted here and found
-/// as a new one: its delete was undone, as the sharer had changed a file in it, so all of it
-/// came down again at its old place, and all of it went up again from the new one, to both
-/// sides twice.)
+/// it reaches the sharer as a move ([`moved_while_its_sync_works_in_it`]): taken as deleted
+/// here, its delete was undone (the sharer had changed a file in it), and both sides had all
+/// of it twice.
 #[test]
 fn a_folder_a_member_moves_while_its_sync_works_in_it_is_moved_there() -> R {
     let server = server();
     let mut a = Client::new(&server, "a")?;
-    a.write("d/sub/in/f0.txt", "f0")?;
-    a.write("d/sub/g0.txt", "g0")?;
-    a.write("d/sub/g1.txt", "g1")?;
-    a.write("e/keep.txt", "k")?;
-    a.sync()?;
+    a_folder_to_move(&mut a)?;
     for name in [
         "d", "e", "sub", "in", "f0.txt", "g0.txt", "g1.txt", "keep.txt",
     ] {
         share_to_edit(&a, &server, name)?;
     }
-    let (hook, armed, root) = moving_meanwhile("d/sub", "e/sub");
+    let (hook, then) = once_after_plan();
     let (mut b, out) = writing_member_with(&server, "b", move |cfg| {
         cfg.after_plan = Some(hook.clone());
     })?;
-    *root.lock().map_err(|_| "poisoned")? = Some(b.root.clone());
     b.sync()?;
     assert_eq!(b.tree_text(""), a.tree_text(""));
-
-    a.write("d/sub/in/new.txt", "new")?;
-    a.write("d/sub/g0.txt", "g0 edited")?;
-    a.sync()?;
-    share_to_edit(&a, &server, "new.txt")?;
-    armed.store(true, Ordering::SeqCst);
-    let reports = [b.sync()?, b.sync()?];
-    assert!(!armed.load(Ordering::SeqCst), "the folder wasn't moved");
-    assert_eq!(sent_or_removed(&reports), [] as [&str; 0]);
-    a.sync()?;
-    nothing_moved_out(&out)?;
-    let moved = [
-        "d/",
-        "e/",
-        "e/keep.txt = k",
-        "e/sub/",
-        "e/sub/g0.txt = g0 edited",
-        "e/sub/g1.txt = g1",
-        "e/sub/in/",
-        "e/sub/in/f0.txt = f0",
-        "e/sub/in/new.txt = new",
-    ];
-    assert_eq!(b.tree_text(""), moved);
-    assert_eq!(a.tree_text(""), moved);
-    Ok(())
+    moved_while_its_sync_works_in_it(&mut a, &mut b, &then, |a| {
+        share_to_edit(a, &server, "new.txt")
+    })?;
+    nothing_moved_out(&out)
 }
 
 /// The names of what the sharer's drive has in Recently deleted.

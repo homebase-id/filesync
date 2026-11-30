@@ -1488,7 +1488,7 @@ impl Engine {
             .write(|s| s.folder().add_synced(&synced, activity::KEEP))?;
         report.synced.extend(synced);
         if !exec.rescan.is_empty() {
-            // (Not what is gone from them: the observer tells where it went.)
+            // (Not one end of a move: the observer's pass sees both.)
             look_again(
                 &mut self.db,
                 &self.cfg.folder.root,
