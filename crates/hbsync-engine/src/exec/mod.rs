@@ -1070,7 +1070,7 @@ use settling::Settling;
 mod tests;
 
 pub use delete::keeps_its_folder;
-use delete::{Deleted, all_synced};
+use delete::{Deleted, unsynced};
 use disk::Disk;
 #[cfg(feature = "testkit")]
 pub use hooks::{Aside, Faults, Meanwhile};

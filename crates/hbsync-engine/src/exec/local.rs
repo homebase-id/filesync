@@ -535,14 +535,22 @@ impl Executor<'_> {
         }
         // Whatever the plan lists, only what is synced here goes (§7): an item with no base, or
         // changed since, is the only copy of something, and the plan's own check is a debug one.
-        if !self.db.read(|s| all_synced(s, &rows))? {
+        // Such an item is marked for the next plan, which would only be this one again else.
+        let unsynced = self.db.read(|s| unsynced(s, &rows))?;
+        if let Some((first, why)) = unsynced.first() {
             tracing::warn!(
-                "{}: not deleted here: the plan lists what isn't synced",
-                row.path
+                "{}: not deleted here: the plan lists {} ({why}; {} such)",
+                row.path,
+                first.path,
+                unsynced.len()
             );
-            return Ok(Outcome::stale(
-                "the folder holds something that isn't synced",
-            ));
+            self.db.write(|s| {
+                (unsynced.iter()).try_for_each(|(r, _)| s.folder().mark_dirty(r.node))
+            })?;
+            return Ok(Outcome::stale(format!(
+                "{} isn't synced ({why})",
+                first.path
+            )));
         }
         // The item itself must be as its row has it (a folder's contents are checked aside).
         if !self.on_disk_unchanged(&row) {

@@ -5898,6 +5898,63 @@ fn a_delete_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
     assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
     assert_eq!(fs::read(h.at("d/new")?)?, b"only here");
     assert!(h.at("d/a")?.exists(), "nothing of the folder went");
+    // The next plan has the item this one lacked.
+    assert!(h.db.read(|s| s.is_dirty(new))?);
+    Ok(())
+}
+
+/// Nor does a forget (§10), which deletes here the same way.
+#[test]
+fn a_forget_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    let new = NodeId::new();
+    h.local_file("d/new", new, b"only here")?;
+    let mut subtree = vec![d, a, new];
+    subtree.sort();
+    let report = h.run(vec![Op::Forget { node: d, subtree }])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/new")?)?, b"only here");
+    Ok(())
+}
+
+/// A file whose row has no hash (changed, not hashed yet) isn't synced, whatever its base
+/// has: not where the base has no local hash either.
+#[test]
+fn a_delete_whose_plan_lists_a_file_not_hashed_takes_nothing() -> R {
+    let mut h = Harness::new()?;
+    let a = NodeId::new();
+    h.local_file("a", a, b"A")?;
+    let state = NodeState::file(NodeId::ROOT, "a", h.content(b"A"));
+    h.db.write(|s| {
+        let row = s.local_by_node(a)?.expect("its row");
+        s.folder().put_local(&LocalRow { hash: None, ..row })?;
+        s.folder().put_base(&BaseRow::new(a, state, some_version()))
+    })?;
+    let report = h.run(vec![Op::LocalDelete {
+        node: a,
+        subtree: vec![a],
+    }])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert!(h.at("a")?.exists());
+    Ok(())
+}
+
+/// A file whose base has no local hash is synced while its bytes are the base's content, as
+/// the planner compares them.
+#[test]
+fn a_delete_of_a_file_whose_base_has_no_local_hash_goes_by_its_content() -> R {
+    let mut h = Harness::new()?;
+    let a = NodeId::new();
+    h.local_file("a", a, b"A")?;
+    let state = NodeState::file(NodeId::ROOT, "a", h.content(b"A"));
+    h.db.write(|s| s.folder().put_base(&BaseRow::new(a, state, some_version())))?;
+    let report = h.run(vec![Op::LocalDelete {
+        node: a,
+        subtree: vec![a],
+    }])?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(!h.at("a")?.exists());
     Ok(())
 }
 

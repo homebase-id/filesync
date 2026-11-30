@@ -37,7 +37,7 @@ pub(super) struct Checked<'r> {
 impl Executor<'_> {
     /// Deletes the item of `row`, with what is below it (`rows`, its subtree's rows in walk
     /// order, `row`'s first), still as the plan saw it here (the caller checked the item, and
-    /// that all of it is synced: [`all_synced`]): a folder first looked at in place (what
+    /// that none of it is [`unsynced`]): a folder first looked at in place (what
     /// changed, what stays here: then it doesn't move), then moved aside, checked there,
     /// unlinked. `whole`: one that holds what stays here is left ([`Deleted::Holding`]);
     /// otherwise that, too, is something the plan didn't see. An [`Outcome`] where it didn't go
@@ -128,18 +128,31 @@ impl Executor<'_> {
     }
 }
 
-/// Whether each of `rows` is still its node's synced version, as its base has it: a folder
-/// that has one, a file hashed to the bytes it synced with.
-pub(super) fn all_synced(s: &ReadTx<'_>, rows: &[LocalRow]) -> Result<bool, StateError> {
+/// Those of `rows` that aren't their node's synced version, as its base has it, each with
+/// why: one with no base, a file not hashed, or hashed to other bytes than it synced with
+/// (the base's local hash; its content's where it has none, as the planner compares:
+/// `bytes_changed_here`).
+pub(super) fn unsynced<'a>(
+    s: &ReadTx<'_>,
+    rows: &'a [LocalRow],
+) -> Result<Vec<(&'a LocalRow, &'static str)>, StateError> {
+    let mut out = Vec::new();
     for r in rows {
-        let as_based = s.get_base(r.node)?.is_some_and(|b| {
-            r.kind == NodeKind::Folder || (r.hash.is_some() && b.local_hash == r.hash)
-        });
-        if !as_based {
-            return Ok(false);
-        }
+        let why = match (s.get_base(r.node)?, r.kind, r.hash) {
+            (None, ..) => "never synced",
+            (Some(_), NodeKind::Folder, _) => continue,
+            (Some(_), NodeKind::File, None) => "not hashed yet",
+            (Some(b), NodeKind::File, Some(hash)) => {
+                let synced_as = b.local_hash.or(b.state.content.map(|c| c.hash));
+                if synced_as == Some(hash) {
+                    continue;
+                }
+                "changed since it synced"
+            }
+        };
+        out.push((r, why));
     }
-    Ok(true)
+    Ok(out)
 }
 
 /// How a check looks at an item.
