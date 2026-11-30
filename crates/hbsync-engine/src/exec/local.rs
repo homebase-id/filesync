@@ -535,21 +535,18 @@ impl Executor<'_> {
         }
         // Whatever the plan lists, only what is synced here goes (§7): an item with no base, or
         // changed since, is the only copy of something, and the plan's own check is a debug one.
-        // Such an item is marked for the next plan, which would only be this one again else.
-        let unsynced = self.db.read(|s| unsynced(s, &rows))?;
-        if let Some((first, why)) = unsynced.first() {
+        // Not in a read-only folder, whose plan also lets go of what the drive holds (§13).
+        if self.folder.read_only.is_none()
+            && let Some((unsynced, why)) = self.db.read(|s| unsynced(s, &rows))?
+        {
             tracing::warn!(
-                "{}: not deleted here: the plan lists {} ({why}; {} such)",
+                "{}: not deleted here: the plan lists {}, {why}",
                 row.path,
-                first.path,
-                unsynced.len()
+                unsynced.path
             );
-            self.db.write(|s| {
-                (unsynced.iter()).try_for_each(|(r, _)| s.folder().mark_dirty(r.node))
-            })?;
             return Ok(Outcome::stale(format!(
                 "{} isn't synced ({why})",
-                first.path
+                unsynced.path
             )));
         }
         // The item itself must be as its row has it (a folder's contents are checked aside).

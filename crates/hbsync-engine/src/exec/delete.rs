@@ -37,11 +37,11 @@ pub(super) struct Checked<'r> {
 impl Executor<'_> {
     /// Deletes the item of `row`, with what is below it (`rows`, its subtree's rows in walk
     /// order, `row`'s first), still as the plan saw it here (the caller checked the item, and
-    /// that none of it is [`unsynced`]): a folder first looked at in place (what
-    /// changed, what stays here: then it doesn't move), then moved aside, checked there,
-    /// unlinked. `whole`: one that holds what stays here is left ([`Deleted::Holding`]);
-    /// otherwise that, too, is something the plan didn't see. An [`Outcome`] where it didn't go
-    /// aside, or the run stops ([`CrashPoint::AfterAside`]).
+    /// where it writes the drive, that none of it is [`unsynced`]): a folder first looked at
+    /// in place (what changed, what stays here: then it doesn't move), then moved aside,
+    /// checked there, unlinked. `whole`: one that holds what stays here is left
+    /// ([`Deleted::Holding`]); otherwise that, too, is something the plan didn't see. An
+    /// [`Outcome`] where it didn't go aside, or the run stops ([`CrashPoint::AfterAside`]).
     pub(super) fn delete_item(
         &mut self,
         row: &LocalRow,
@@ -128,31 +128,23 @@ impl Executor<'_> {
     }
 }
 
-/// Those of `rows` that aren't their node's synced version, as its base has it, each with
-/// why: one with no base, a file not hashed, or hashed to other bytes than it synced with
-/// (the base's local hash; its content's where it has none, as the planner compares:
-/// `bytes_changed_here`).
+/// The first of `rows` that isn't its node's synced version, as its base has it, with why: one
+/// with no base, a file not hashed, or hashed to other bytes than it synced with.
 pub(super) fn unsynced<'a>(
     s: &ReadTx<'_>,
     rows: &'a [LocalRow],
-) -> Result<Vec<(&'a LocalRow, &'static str)>, StateError> {
-    let mut out = Vec::new();
+) -> Result<Option<(&'a LocalRow, &'static str)>, StateError> {
     for r in rows {
         let why = match (s.get_base(r.node)?, r.kind, r.hash) {
             (None, ..) => "never synced",
             (Some(_), NodeKind::Folder, _) => continue,
             (Some(_), NodeKind::File, None) => "not hashed yet",
-            (Some(b), NodeKind::File, Some(hash)) => {
-                let synced_as = b.local_hash.or(b.state.content.map(|c| c.hash));
-                if synced_as == Some(hash) {
-                    continue;
-                }
-                "changed since it synced"
-            }
+            (Some(b), NodeKind::File, hash) if b.local_hash == hash => continue,
+            (Some(_), NodeKind::File, Some(_)) => "changed since it synced",
         };
-        out.push((r, why));
+        return Ok(Some((r, why)));
     }
-    Ok(out)
+    Ok(None)
 }
 
 /// How a check looks at an item.

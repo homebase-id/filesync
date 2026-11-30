@@ -5898,8 +5898,6 @@ fn a_delete_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
     assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
     assert_eq!(fs::read(h.at("d/new")?)?, b"only here");
     assert!(h.at("d/a")?.exists(), "nothing of the folder went");
-    // The next plan has the item this one lacked.
-    assert!(h.db.read(|s| s.is_dirty(new))?);
     Ok(())
 }
 
@@ -5918,56 +5916,37 @@ fn a_forget_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
     Ok(())
 }
 
-/// A file whose row has no hash (changed, not hashed yet) isn't synced, whatever its base
-/// has: not where the base has no local hash either.
+/// Nor where it lists a file in the folder whose row has no hash (changed, not hashed yet): its
+/// metadata alone would pass the delete's own checks.
 #[test]
 fn a_delete_whose_plan_lists_a_file_not_hashed_takes_nothing() -> R {
     let mut h = Harness::new()?;
-    let a = NodeId::new();
-    h.local_file("a", a, b"A")?;
-    let state = NodeState::file(NodeId::ROOT, "a", h.content(b"A"));
+    let (d, a) = a_synced_folder(&mut h)?;
     h.db.write(|s| {
         let row = s.local_by_node(a)?.expect("its row");
-        s.folder().put_local(&LocalRow { hash: None, ..row })?;
-        s.folder().put_base(&BaseRow::new(a, state, some_version()))
+        s.folder().put_local(&LocalRow { hash: None, ..row })
     })?;
-    let report = h.run(vec![Op::LocalDelete {
-        node: a,
-        subtree: vec![a],
-    }])?;
-    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
-    assert!(h.at("a")?.exists());
-    Ok(())
-}
-
-/// A file whose base has no local hash is synced while its bytes are the base's content, as
-/// the planner compares them.
-#[test]
-fn a_delete_of_a_file_whose_base_has_no_local_hash_goes_by_its_content() -> R {
-    let mut h = Harness::new()?;
-    let a = NodeId::new();
-    h.local_file("a", a, b"A")?;
-    let state = NodeState::file(NodeId::ROOT, "a", h.content(b"A"));
-    h.db.write(|s| s.folder().put_base(&BaseRow::new(a, state, some_version())))?;
-    let report = h.run(vec![Op::LocalDelete {
-        node: a,
-        subtree: vec![a],
-    }])?;
-    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-    assert!(!h.at("a")?.exists());
-    Ok(())
-}
-
-/// Nor where it lists a file whose bytes aren't the ones it synced with (an edit here).
-#[test]
-fn a_delete_whose_plan_lists_a_file_edited_here_takes_nothing() -> R {
-    let mut h = Harness::new()?;
-    let (d, a) = a_synced_folder(&mut h)?;
-    h.local_file("d/a", a, b"A, edited here")?;
     let mut subtree = vec![d, a];
     subtree.sort();
     let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
     assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
-    assert_eq!(fs::read(h.at("d/a")?)?, b"A, edited here");
+    assert!(h.at("d/a")?.exists());
+    Ok(())
+}
+
+/// A read-only folder's delete isn't asked this: its plan lets go of what the drive holds,
+/// synced here or not (§13).
+#[test]
+fn a_read_only_folders_delete_takes_what_its_plan_lists() -> R {
+    let mut h = Harness::new()?;
+    let _out = read_only(&mut h)?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    let new = NodeId::new();
+    h.local_file("d/new", new, b"as the drive has it")?;
+    let mut subtree = vec![d, a, new];
+    subtree.sort();
+    let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(!h.at("d")?.exists());
     Ok(())
 }

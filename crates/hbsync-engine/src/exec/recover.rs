@@ -82,7 +82,7 @@ pub fn recover_aside(db: &mut StateDb, folder: &FolderCtx) -> Result<AsideOutcom
             continue;
         }
         let rows = db.read(|s| s.local_subtree(&row.path))?;
-        let synced = db.read(|s| unsynced(s, &rows))?.is_empty();
+        let synced = db.read(|s| unsynced(s, &rows))?.is_none();
         let named = match parsed {
             layout::AsideEntry::Folder(_) => row.kind == NodeKind::Folder,
             layout::AsideEntry::File(_, hash) => row.hash == Some(hash),
