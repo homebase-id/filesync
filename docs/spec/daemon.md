@@ -299,7 +299,9 @@ included (service managers restart it then).
   whole), when the socket connects (again), and on request. A sync that left work unfinished
   (the round limit, or operations skipped or failed; never deletes held for a confirmation)
   is tried again after 5 s, doubling to 5 min while the tries do nothing and starting over
-  after one that did some, without holding back other syncs. After a failure it waits 5 s,
+  after one that did some, without holding back other syncs; no sooner than the wait of what
+  it left, where that has one (a write on its way to another identity's drive, a download's
+  second look: sync semantics §8a). After a failure it waits 5 s,
   doubling to 5 min. When the socket connects again, a folder waiting for either goes at
   once.
 - **Announced changes** name their file (a minimal row, odin-core #1970): a file deleted for

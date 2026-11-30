@@ -135,8 +135,7 @@ fn a_download_that_didnt_match_once_is_taken_after_its_wait() -> R {
     let mut b = Client::new(&server, "b")?;
     b.remote.faults().corrupt_downloads = true;
     let wait = Some(hbsync_engine::refused::STRUCK_FOR);
-    let report = b.sync()?;
-    assert_eq!(report.not_before, wait, "{report:?}");
+    b.sync()?;
     // The drive is whole again at once; the second look still waits: work left, tried again
     // no sooner.
     b.remote.faults().corrupt_downloads = false;

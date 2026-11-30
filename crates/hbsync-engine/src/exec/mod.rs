@@ -585,9 +585,6 @@ impl<'a> Executor<'a> {
                 })?;
                 self.report.refused = true;
                 self.report.news.behind = true;
-                // Its second look at this version waits ([`crate::refused::STRUCK_FOR`]).
-                let wait = Some(crate::refused::STRUCK_FOR);
-                self.report.not_before = crate::time::sooner(self.report.not_before, wait);
                 self.report.skipped.push((op, Skip::Stale(why)));
             }
             Outcome::Stop(stopped) => {

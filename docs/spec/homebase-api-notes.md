@@ -1238,6 +1238,16 @@ shares a folder writes the rows of what is in it then (**[verified]** chat-kmp
   up to 50 GiB (`MAX_FILE`, its own cap for an upload with no resume).
 - App clients can't read the drive's `requirePayloadHashes` **[verified]** (`ClientDriveData`
   has no such field); the client always sends hashes.
+- **A read during another client's update of the file can give bytes that don't match**
+  (seen live on the dev server, odin-core main, 2026-11-28, filesync #534; the cause is
+  **inferred**, not verified in odin-core's code): a `PATCH` of a file took 0.8 s after its
+  payload was stored and its header had the new version; two reads of header and payload in
+  that time, 34 ms apart, each gave the new size and bytes that didn't hash to the new
+  version's hash. A fresh read later gave the right bytes. Inferred: the new payload read
+  with the old header's key or IV (only the first AES-CBC block would differ), the two not
+  changing together for a reader. The client checks every download's hash, so such bytes are
+  never put in place; it reads again at that version no sooner than 30 s later (sync
+  semantics §8a, Refused). To check in odin-core and file there.
 - **The feed could hide a write until the next one** (fixed in odin-core #1906, 2026-10-09)
   **[verified, tried]**: `QueryBatchCached` cached query-batch results until the next write
   to the drive, and an `anyChangeDate` result depends on the clock (`modified < now`). A

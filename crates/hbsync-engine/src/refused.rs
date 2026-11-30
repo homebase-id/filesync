@@ -20,15 +20,18 @@ pub const REFUSED_FOR: Duration = Duration::from_secs(3600);
 
 /// How long a download whose bytes didn't match once waits before it is read again at that
 /// version: right away, the second read can fall into the same write on the drive as the
-/// first (another computer's update of the file), and that one write would refuse the
-/// version for the hour.
+/// first (another computer's update of the file: seen live, a request of 0.8 s; why the
+/// drive gives such a read isn't verified), and that one write would refuse the version for
+/// the hour.
 pub const STRUCK_FOR: Duration = Duration::from_secs(30);
 
-/// How long `strike` (a download's first mismatch) still holds its download back, as of `now`
-/// (Unix ms); `None`: no longer (nor one from a clock that went back since).
-fn wait_left(strike: &Refused, now: i64) -> Option<Duration> {
+/// How long `strike` (a download's first mismatch) still holds its download back for
+/// `struck_for`, as of `now` (Unix ms); `None`: no longer (nor one from a clock that went back
+/// since). Under a second left is over: the runner times its retry by another clock.
+fn wait_left(strike: &Refused, now: i64, struck_for: Duration) -> Option<Duration> {
     let since = u64::try_from(now.saturating_sub(strike.at)).ok()?;
-    (STRUCK_FOR.checked_sub(Duration::from_millis(since))).filter(|left| !left.is_zero())
+    (struck_for.checked_sub(Duration::from_millis(since)))
+        .filter(|left| *left >= Duration::from_secs(1))
 }
 
 /// What [`FolderRefusals::take`] took out of a plan.
@@ -258,14 +261,15 @@ pub(crate) struct FolderRefusals {
 
 impl FolderRefusals {
     /// The folder's refusals that still hold ([`REFUSED_FOR`]; older ones are forgotten), and
-    /// the operations of `ops` refused as they are, or held back by a first mismatch
-    /// ([`STRUCK_FOR`]), taken out, with what waits for them ([`take_refused`]; names compared
+    /// the operations of `ops` refused as they are, or held back by a first mismatch (for
+    /// `struck_for`), taken out, with what waits for them ([`take_refused`]; names compared
     /// as the folder does, `case_insensitive`): the refusals, for the run, and what was taken.
     pub(crate) fn take(
         &mut self,
         db: &mut StateDb,
         ops: &mut Vec<Op>,
         case_insensitive: bool,
+        struck_for: Duration,
     ) -> Result<(Refusals, Taken), StateError> {
         let refusals = self.load(db)?;
         if refusals.is_empty() {
@@ -276,7 +280,7 @@ impl FolderRefusals {
             take_refused(
                 std::mem::take(ops),
                 |op| match refusals.get(op) {
-                    Some(r) if r.refused || wait_left(r, now).is_some() => {
+                    Some(r) if r.refused || wait_left(r, now, struck_for).is_some() => {
                         Ok(key_of(s, op)? == r.key)
                     }
                     _ => Ok(false),
@@ -291,7 +295,7 @@ impl FolderRefusals {
             let record = refusals.get(&op);
             match record
                 .filter(|r| !r.refused)
-                .and_then(|r| wait_left(r, now))
+                .and_then(|r| wait_left(r, now, struck_for))
             {
                 Some(wait) => taken.struck.push((op, wait)),
                 None => {

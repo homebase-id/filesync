@@ -247,7 +247,12 @@ fn each_seed<T>(
 
 /// Two clients of `server` that may delete everything.
 fn pair(server: &Arc<Mutex<FakeServer>>) -> Res<[Client; 2]> {
-    let allow = |c: &mut EngineConfig| c.guard.allow = true;
+    // No wait for a download's second look: these syncs are milliseconds apart, and a run
+    // is to reach the refusal a second mismatch makes.
+    let allow = |c: &mut EngineConfig| {
+        c.guard.allow = true;
+        c.struck_for = std::time::Duration::ZERO;
+    };
     Ok([
         Client::with_config(server, "a", allow)?,
         Client::with_config(server, "b", allow)?,

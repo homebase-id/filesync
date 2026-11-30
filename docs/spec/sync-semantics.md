@@ -768,7 +768,8 @@ expected fingerprint is treated as done.
   once reads the drive again first: it may have been written meanwhile. At the same version it
   is read again no sooner than 30 s later, the sync left unfinished till then: right away, the
   second read can fall into the same write on the drive as the first (another computer's
-  update of the file), and one such write would refuse the version for the hour.
+  update of the file), and one such write would refuse the version for the hour (seen live;
+  API notes, Known gaps).
 - **Retry within a plan.** An operation blocked only by order (target parent not created yet,
   a folder temporarily inside its own destination) goes to the back of the queue.
 - **Parking.** If a target name is held by a node the plan is about to move, delete or replace,
