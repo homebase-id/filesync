@@ -544,6 +544,12 @@ impl Executor<'_> {
                 row.path,
                 unsynced.path
             );
+            // A file not hashed is read again first (§6.3), as the delete of one alone asks.
+            if unsynced.kind == NodeKind::File && unsynced.hash.is_none() {
+                self.report
+                    .rescan
+                    .push(unsynced.path.parent().unwrap_or_default());
+            }
             return Ok(Outcome::stale(format!(
                 "{} isn't synced ({why})",
                 unsynced.path

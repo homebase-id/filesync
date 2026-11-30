@@ -5931,6 +5931,45 @@ fn a_delete_whose_plan_lists_a_file_not_hashed_takes_nothing() -> R {
     let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
     assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
     assert!(h.at("d/a")?.exists());
+    assert_eq!(report.rescan, [RelPath::new("d")?], "read again first");
+    Ok(())
+}
+
+/// Nor where it lists a file whose bytes aren't the ones it synced with (an edit here).
+#[test]
+fn a_delete_whose_plan_lists_a_file_edited_here_takes_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    h.local_file("d/a", a, b"A, edited here")?;
+    let mut subtree = vec![d, a];
+    subtree.sort();
+    let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/a")?)?, b"A, edited here");
+    Ok(())
+}
+
+/// A file whose base has no local hash yet (a wanted base an item was adopted for) is synced
+/// while its bytes are the base's content, and isn't once they are others.
+#[test]
+fn a_delete_judges_a_base_with_no_local_hash_by_its_content() -> R {
+    let mut h = Harness::new()?;
+    let a = NodeId::new();
+    h.local_file("a", a, b"other bytes")?;
+    let state = NodeState::file(NodeId::ROOT, "a", h.content(b"A"));
+    h.db.write(|s| s.folder().put_base(&BaseRow::new(a, state, some_version())))?;
+    let delete = Op::LocalDelete {
+        node: a,
+        subtree: vec![a],
+    };
+    let report = h.run(vec![delete.clone()])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("a")?)?, b"other bytes");
+
+    h.local_file("a", a, b"A")?;
+    let report = h.run(vec![delete])?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(!h.at("a")?.exists());
     Ok(())
 }
 
