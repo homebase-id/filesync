@@ -167,6 +167,26 @@ pub fn rescan_dirs(
     rescan_entries(db, root, dirs, &[], opts)
 }
 
+/// Reads everything below each of `trees` again: folders the caller itself just moved on
+/// disk, their rows with them. What changed below one shortly before its move is told by the
+/// watcher under the path it had then, where nothing is any more, and a listing of the
+/// folder it is in now finds it unchanged (the row is the folder's) and doesn't go in: so all
+/// of it is walked once, one look an entry, nothing read but what changed. One that isn't
+/// the folder recorded at its path any more (moved again since) is rescanned as any folder
+/// ([`rescan_dirs`]).
+pub fn rescan_trees(
+    db: &mut StateDb,
+    root: &Path,
+    trees: &[RelPath],
+    opts: &ScanOptions,
+) -> Result<ScanReport, StateError> {
+    let mut report = ScanReport::default();
+    let diff = rescan_diff(db, root, trees, true, opts, &mut report)?;
+    let plan = resolve(db, root, diff, opts, &mut report)?;
+    apply(db, plan, &mut report)?;
+    Ok(report)
+}
+
 /// [`rescan_dirs`] for `dirs`, and a look at each of `entries` by itself (what a watcher's
 /// events name, all of them: both names of a rename): one `stat` and one row instead of the
 /// whole folder. An entry is looked at alone only where that can't mistake anything: a file
@@ -294,7 +314,7 @@ pub fn rescan_entries(
     alone.retain(|p| !dirs.contains(&p.parent().unwrap_or_default()));
     let dirs: Vec<RelPath> = dirs.into_iter().collect();
     let mut report = ScanReport::default();
-    let mut diff = rescan_diff(db, root, &dirs, opts, &mut report)?;
+    let mut diff = rescan_diff(db, root, &dirs, false, opts, &mut report)?;
     if !alone.is_empty() {
         // An entry below a folder the rescan walked in full (or found gone) is its too. So
         // is a new one below a folder whose row the rescan takes away (left out now: the
@@ -403,15 +423,18 @@ fn look_alone(
     true
 }
 
-/// The differences a rescan of `dirs` ([`rescan_dirs`]) finds.
+/// The differences a rescan of `dirs` ([`rescan_dirs`]) finds; with `whole`, each of them
+/// that is a folder on record walked in full ([`rescan_trees`]).
 fn rescan_diff(
     db: &mut StateDb,
     root: &Path,
     dirs: &[RelPath],
+    whole: bool,
     opts: &ScanOptions,
     report: &mut ScanReport,
 ) -> Result<Diff, StateError> {
-    let mut targets = BTreeSet::new();
+    // Those walked in full first, each kind in path order: what lies below one is covered.
+    let mut targets: BTreeSet<(bool, RelPath)> = BTreeSet::new();
     for dir in dirs {
         // Never look inside filtered folders (the client's own state, junk, ignored folders),
         // whoever reported them. Their parent's rescan notices one that just became filtered.
@@ -420,18 +443,35 @@ fn rescan_diff(
         }
         // A folder the DB doesn't know yet is new: its parent's rescan finds it and walks it in
         // full (its own creation event may come in a later batch, or never).
-        let mut dir = real_dir_prefix(root, dir, &opts.filter);
-        while db.read(|s| known_folder(s, &dir))?.is_none() {
-            dir = dir.parent().unwrap_or_default();
+        let mut at = real_dir_prefix(root, dir, &opts.filter);
+        while db.read(|s| known_folder(s, &at))?.is_none() {
+            at = at.parent().unwrap_or_default();
         }
-        targets.insert(dir);
+        // (Walked in full only where it still is: not the folder above one that went.)
+        targets.insert((!(whole && at == *dir), at));
     }
 
     let mut diff = Diff::default();
     // Subtrees already walked in full; targets inside them are covered.
     let mut covered: Vec<RelPath> = Vec::new();
-    for dir in targets {
+    for (listed, dir) in targets {
         if covered.iter().any(|c| dir.starts_with(c)) {
+            continue;
+        }
+        if !listed {
+            let mut rows = db.read(|s| s.local_subtree(&dir))?;
+            rows.retain(|r| r.path != dir);
+            rows.sort_by(|a, b| a.path.cmp(&b.path)); // walk order
+            let events: Vec<WalkEvent> =
+                Walker::at(root, dir.clone(), &opts.filter, None).collect();
+            diff.append(merge(
+                db,
+                events.into_iter(),
+                DbRows::fixed(rows),
+                opts,
+                report,
+            )?);
+            covered.push(dir);
             continue;
         }
         // Only the direct children are loaded up front; deeper rows only for the folders

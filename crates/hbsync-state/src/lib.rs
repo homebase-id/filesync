@@ -51,6 +51,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use hbsync_platform::RelPath;
 use hbsync_types::ErrorClass;
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -207,6 +208,9 @@ pub struct StateDb {
     /// The folders writes through this connection marked a node dirty in
     /// ([`StateDb::take_touched`]).
     touched: std::collections::BTreeSet<i64>,
+    /// The folders moved on disk through this connection, their rows with them, not read
+    /// since ([`StateDb::moved`]).
+    moved: Vec<RelPath>,
     /// Its count of its folder's base files ([`ReadTx::base_file_count`]).
     files: FileCount,
     #[cfg(feature = "testkit")]
@@ -653,6 +657,7 @@ impl StateDb {
             path: path.map(Path::to_path_buf),
             shared,
             emptied: Emptied::default(),
+            moved: Vec::new(),
             touched: Default::default(),
             files: FileCount::default(),
             #[cfg(feature = "testkit")]
@@ -736,6 +741,19 @@ impl StateDb {
     pub fn emptied(&mut self, path: &Path) {
         self.emptied.fresh.insert(place_key(path));
         self.changed(path);
+    }
+
+    /// The folder now at `to` was just moved there on disk by this connection's owner, its rows
+    /// with it. What changed below it shortly before is told by its watcher under the path it
+    /// had, where nothing is any more: the owner reads all of it again at its new place
+    /// ([`StateDb::take_moved`]) before it plans from its rows.
+    pub fn moved(&mut self, to: &RelPath) {
+        self.moved.push(to.clone());
+    }
+
+    /// The folders moved since the last call ([`StateDb::moved`]).
+    pub fn take_moved(&mut self) -> Vec<RelPath> {
+        std::mem::take(&mut self.moved)
     }
 
     /// An entry at `path` on disk was just made, replaced or moved there: its folder is synced

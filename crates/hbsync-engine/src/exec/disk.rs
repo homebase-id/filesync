@@ -126,14 +126,21 @@ impl<'a> Disk<'a> {
         put_ordered(db, &self.abs(path), put)
     }
 
-    /// Renames `from` to `to` on disk, never over anything ([`rename_ordered`]).
+    /// Renames `from` to `to` on disk, never over anything ([`rename_ordered`]). A folder is
+    /// noted as moved ([`StateDb::moved`]): all of it is read again at `to` before the next
+    /// plan, for what changed below it while its watcher's events still name `from`.
     pub(super) fn rename(
         &self,
         db: &mut StateDb,
         from: &RelPath,
         to: &RelPath,
     ) -> Result<io::Result<()>, StateError> {
-        rename_ordered(db, &self.abs(from), &self.abs(to))
+        let at = self.abs(to);
+        let renamed = rename_ordered(db, &self.abs(from), &at)?;
+        if renamed.is_ok() && fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
+            db.moved(to);
+        }
+        Ok(renamed)
     }
 
     /// The folder a read-only folder's changes move out to (§13), checked once a run before
