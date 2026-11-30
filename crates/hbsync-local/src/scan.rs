@@ -127,6 +127,23 @@ pub struct ScanReport {
     pub new_folders: Vec<RelPath>,
 }
 
+impl ScanReport {
+    /// Takes in what another look found and did.
+    pub fn add(&mut self, other: ScanReport) {
+        self.added += other.added;
+        self.removed += other.removed;
+        self.modified += other.modified;
+        self.moved += other.moved;
+        self.hashed += other.hashed;
+        self.dirty += other.dirty;
+        self.unhashed.extend(other.unhashed);
+        self.young.extend(other.young);
+        self.unreadable.extend(other.unreadable);
+        self.skipped.extend(other.skipped);
+        self.new_folders.extend(other.new_folders);
+    }
+}
+
 /// A file a scan left unhashed while it is written ([`ScanReport::young`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Young {
@@ -170,12 +187,10 @@ pub fn rescan_dirs(
 }
 
 /// [`rescan_dirs`] for one who has no word of what happened in `dirs` (the engine, after an
-/// operation found an item not as recorded): what the folders show is taken, unless a row
-/// of theirs is gone and this look doesn't find it again. Where it went is the observer's to
-/// tell, in one identity pass (a watcher's events name both ends of a move, a walk sees
-/// both): taken as gone here, a folder moved meanwhile is a new one where it is found next,
-/// and all in it is sent again. Then nothing of this look is taken (`None`), and the rows
-/// stay for that pass.
+/// operation found an item not as recorded): what the folders show is taken, but where one
+/// end of a move may be among it (a row gone that this look doesn't find, or something new
+/// that a row elsewhere holds) nothing of the look is (`None`): the observer's pass, which
+/// sees both ends, tells where it went (sync semantics §3).
 pub fn look_again(
     db: &mut StateDb,
     root: &Path,
@@ -184,6 +199,25 @@ pub fn look_again(
 ) -> Result<Option<ScanReport>, StateError> {
     let mut report = ScanReport::default();
     let diff = rescan_diff(db, root, dirs, &[], opts, &mut report)?;
+    // The other end of a move: what is new here but held by a row elsewhere (one this look
+    // doesn't find gone) is that row's item, which the pass that sees it gone there tells.
+    if opts.fs_family.has_stable_file_ids() {
+        let gone: HashSet<FileId> = (diff.removed.iter())
+            .map(|r| r.fingerprint.file_id)
+            .collect();
+        let new = diff.added.iter().map(|(_, meta)| meta.file_id);
+        let held = db.read(|s| {
+            for id in new.filter(|id| !gone.contains(id)) {
+                if !s.local_by_file_id(&id)?.is_empty() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
+        if held {
+            return Ok(None);
+        }
+    }
     let plan = resolve(db, root, diff, opts, &mut report)?;
     if report.removed > 0 {
         return Ok(None);

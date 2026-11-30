@@ -171,17 +171,26 @@ Folders match by rules 1 and 2 only.
 
 **One pass sees both ends of a move.** A move is told only where the pass that finds an item
 gone from its path also finds it where it is now: a walk, or a watcher's events (they name
-both ends of a rename). A look that has neither takes nothing as gone: the engine's own, at
-the folders an operation found not as recorded (§8a), takes what those folders show (an edit,
-a new item, a move within them), but where a row's item isn't at its path and the look doesn't
-find it, none of the look is taken, and the rows stay for the observer's pass
-(`hbsync_local::look_again`). Taken as gone there, a folder moved while a sync worked in it
-was a new folder where it was found next: all in it removed on the drive and sent again, and
-what another device had changed in it back at the old place; in what another identity shares
-for editing, where such a delete is undone (§13), all of it on both sides twice. Engine tests
-`a_folder_moved_while_its_sync_works_in_it_stays_the_folder` and
+both ends of a rename). Two looks have neither, and are kept from telling a move as a delete
+and a new item:
+- The engine's look at the folders an operation found not as recorded (§8a) takes what those
+  folders show (an edit, a new item, a move within them), but nothing where one end of a move
+  may be among it: a row whose item isn't at its path and that the look doesn't find, or
+  something new whose file id a row elsewhere holds. None of that look is taken then, and
+  the rows stay for the observer's pass (`hbsync_local::look_again`).
+- The observer's own look (a new folder once more, a file being written) comes after what
+  the watcher has queued is taken, in the same poll: the rows are where the events put them
+  by then. (An event that comes between the two is the gap left.)
+
+Told as gone at its old place, a folder moved while a sync worked in it was a new folder
+where it was found next: all in it removed on the drive and sent again, and what another
+device had changed in it back at the old place; in what another identity shares for editing,
+where such a delete is undone (§13), all of it on both sides twice. The looks that crash
+recovery takes (§8a) still tell what is gone, as recovery judges by the rows.
+Engine tests `a_folder_moved_while_its_sync_works_in_it_stays_the_folder` and
 `a_folder_a_member_moves_while_its_sync_works_in_it_is_moved_there`, scan test
-`a_look_again_takes_nothing_as_gone`.
+`a_look_again_takes_nothing_as_gone`, observer test
+`a_new_folder_moved_before_its_second_look_stays_the_folder`.
 
 **Hash on send.** A new file (rule 4) that rule 3 can't match (no vanished file of its size)
 isn't read by the scan: it is hashed as it is sent, so its bytes are read once. While it is

@@ -819,9 +819,18 @@ impl LocalObserver {
             w.told.rung.store(false, Ordering::SeqCst);
         }
         self.more = false;
+        // What is queued is taken before the observer's own look below: that look finds a
+        // folder moved since gone from its place, and only the events say where it is now
+        // (sync semantics §3). Taken first, its rows are where it is by the look.
+        let now = Instant::now();
+        let look_due = self.recheck.as_ref().is_some_and(|(at, _)| now >= *at)
+            || self.young.values().any(|w| now >= w.at);
+        let queued = match look_due && self.watcher.is_some() {
+            true => self.batch(db, Duration::ZERO, debounce)?,
+            false => None,
+        };
         // New folders and files being written, due for another look (none without a watcher,
         // but those a watcher that stopped left).
-        let now = Instant::now();
         let dirs = self
             .recheck
             .take_if(|(at, _)| now >= *at)
@@ -862,11 +871,30 @@ impl LocalObserver {
                 }
             }
             if report.added + report.removed + report.modified + report.moved > 0 {
-                // The queue wasn't looked at: poll again at once.
+                // The queue wasn't looked at since: poll again at once.
                 self.more = true;
-                return Ok(Some(report));
+                return Ok(Some(match queued {
+                    Some(mut batch) => {
+                        batch.add(report);
+                        batch
+                    }
+                    None => report,
+                }));
             }
         }
+        if queued.is_some() {
+            return Ok(queued);
+        }
+        self.batch(db, timeout, debounce)
+    }
+
+    /// [`LocalObserver::poll`]'s wait for the watcher's next batch, recorded.
+    fn batch(
+        &mut self,
+        db: &mut StateDb,
+        timeout: Duration,
+        debounce: Debounce,
+    ) -> Result<Option<ScanReport>, StateError> {
         let Some(watcher) = &self.watcher else {
             // (Walked now and then by the caller: no events name a moved folder's old path.)
             db.take_moved();
@@ -1629,6 +1657,58 @@ mod tests {
             assert!(Instant::now() < until, "new/early.txt was never found");
             observer.poll(&mut db, Duration::from_millis(100), quick)?;
         }
+        Ok(())
+    }
+
+    /// A new folder moved elsewhere before its second look, the move's events still queued
+    /// (a sync ran meanwhile), stays the folder it was, with what is in it.
+    #[test]
+    fn a_new_folder_moved_before_its_second_look_stays_the_folder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        fs::create_dir(root.join("q"))?;
+        let opts = ScanOptions::for_root(&root, hbsync_fileio::HashAlgorithm::Blake3);
+        let mut db = StateDb::open_in_memory()?;
+        let mut observer = LocalObserver::start(&root, opts);
+        observer.catch_up(&mut db)?;
+        // Only the events this test sends arrive.
+        let (tx, rx) = channel();
+        observer.watcher.as_mut().ok_or("no watcher")?.rx = rx;
+
+        fs::create_dir(root.join("new"))?;
+        fs::write(root.join("new/f.txt"), "f")?;
+        let created = Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.join("new"));
+        tx.send(Ok(created))?;
+        let quick = Debounce {
+            quiet: Duration::from_millis(10),
+            max_delay: Duration::from_secs(1),
+        };
+        let report = observer
+            .poll(&mut db, Duration::from_secs(1), quick)?
+            .ok_or("no batch")?;
+        assert_eq!(report.new_folders, [rp("new")]);
+        let node_at =
+            |db: &mut StateDb, path: &str| -> Result<Option<hbsync_types::NodeId>, StateError> {
+                Ok(db.read(|s| s.get_local(&rp(path)))?.map(|row| row.node))
+            };
+        let folder = node_at(&mut db, "new")?.ok_or("no row")?;
+        let file = node_at(&mut db, "new/f.txt")?.ok_or("no row")?;
+
+        fs::rename(root.join("new"), root.join("q/new"))?;
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        let renamed = Event::new(renamed)
+            .add_path(root.join("new"))
+            .add_path(root.join("q/new"));
+        tx.send(Ok(renamed))?;
+        std::thread::sleep(RECHECK + Duration::from_millis(50));
+        let until = Instant::now() + Duration::from_secs(10);
+        while node_at(&mut db, "q/new")?.is_none() {
+            assert!(Instant::now() < until, "q/new was never found");
+            observer.poll(&mut db, Duration::from_millis(100), quick)?;
+        }
+        assert_eq!(node_at(&mut db, "q/new")?, Some(folder));
+        assert_eq!(node_at(&mut db, "q/new/f.txt")?, Some(file));
         Ok(())
     }
 
