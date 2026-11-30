@@ -36,11 +36,12 @@ pub(super) struct Checked<'r> {
 
 impl Executor<'_> {
     /// Deletes the item of `row`, with what is below it (`rows`, its subtree's rows in walk
-    /// order, `row`'s first), still as the plan saw it here (the caller checked the item): a
-    /// folder first looked at in place (what changed, what stays here: then it doesn't move),
-    /// then moved aside, checked there, unlinked. `whole`: one that holds what stays here is
-    /// left ([`Deleted::Holding`]); otherwise that, too, is something the plan didn't see. An
-    /// [`Outcome`] where it didn't go aside, or the run stops ([`CrashPoint::AfterAside`]).
+    /// order, `row`'s first), still as the plan saw it here (the caller checked the item, and
+    /// that all of it is synced: [`all_synced`]): a folder first looked at in place (what
+    /// changed, what stays here: then it doesn't move), then moved aside, checked there,
+    /// unlinked. `whole`: one that holds what stays here is left ([`Deleted::Holding`]);
+    /// otherwise that, too, is something the plan didn't see. An [`Outcome`] where it didn't go
+    /// aside, or the run stops ([`CrashPoint::AfterAside`]).
     pub(super) fn delete_item(
         &mut self,
         row: &LocalRow,
@@ -128,10 +129,8 @@ impl Executor<'_> {
 }
 
 /// Whether each of `rows` is still its node's synced version, as its base has it: a folder
-/// that has one, a file hashed to the bytes it synced with. Only that may a delete here
-/// unlink (sync semantics §7): one with no base, or changed since, is the only copy of
-/// something, whatever plan lists it.
-pub(super) fn synced(s: &hbsync_state::ReadTx<'_>, rows: &[LocalRow]) -> Result<bool, StateError> {
+/// that has one, a file hashed to the bytes it synced with.
+pub(super) fn all_synced(s: &ReadTx<'_>, rows: &[LocalRow]) -> Result<bool, StateError> {
     for r in rows {
         let as_based = s.get_base(r.node)?.is_some_and(|b| {
             r.kind == NodeKind::Folder || (r.hash.is_some() && b.local_hash == r.hash)

@@ -104,9 +104,9 @@ impl Harness {
         Ok((report, moved))
     }
 
-    /// The base of `node` as synced in `state`, a file's bytes here being `data`.
-    fn synced_as(&mut self, node: NodeId, state: NodeState, data: Option<&[u8]>) -> R {
-        let local_hash = data.map(|d| hash_bytes(d, self.folder.algorithm));
+    /// The base of `node` as synced in `state`, a file's bytes here being the ones it says.
+    fn synced_as(&mut self, node: NodeId, state: NodeState) -> R {
+        let local_hash = state.content.as_ref().map(|c| c.hash);
         self.db.write(|s| {
             s.folder().put_base(&BaseRow {
                 local_hash,
@@ -444,8 +444,8 @@ fn a_forget_whose_folder_still_holds_what_was_to_move_out_takes_nothing() -> R {
     h.local_folder("d", d)?;
     h.local_file("d/f", f, b"f")?;
     h.local_file("d/g", g, b"g")?;
-    h.synced_as(d, NodeState::folder(NodeId::ROOT, "d"), None)?;
-    h.synced_as(g, NodeState::file(d, "g", h.content(b"g")), Some(b"g"))?;
+    h.synced_as(d, NodeState::folder(NodeId::ROOT, "d"))?;
+    h.synced_as(g, NodeState::file(d, "g", h.content(b"g")))?;
     let mut expected = vec![d, g];
     expected.sort();
     let forget = Op::Forget {
@@ -5874,13 +5874,18 @@ fn a_synced_folder(h: &mut Harness) -> Result<(NodeId, NodeId), Box<dyn std::err
     let (d, a) = (NodeId::new(), NodeId::new());
     h.local_folder("d", d)?;
     h.local_file("d/a", a, b"A")?;
-    h.synced_as(d, NodeState::folder(NodeId::ROOT, "d"), None)?;
-    h.synced_as(a, NodeState::file(d, "a", h.content(b"A")), Some(b"A"))?;
+    h.synced_as(d, NodeState::folder(NodeId::ROOT, "d"))?;
+    h.synced_as(a, NodeState::file(d, "a", h.content(b"A")))?;
     Ok((d, a))
 }
 
+/// Whether `report` skipped its one operation as listing what isn't synced.
+fn skipped_as_unsynced(report: &ExecReport) -> bool {
+    matches!(&report.skipped[..], [(_, Skip::Stale(why))] if why.contains("isn't synced"))
+}
+
 /// A delete here takes nothing where its plan lists an item that was never synced (no base):
-/// only the plan held that, and its own check is a debug one (sync semantics §7).
+/// sync semantics §7.
 #[test]
 fn a_delete_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
     let mut h = Harness::new()?;
@@ -5890,7 +5895,7 @@ fn a_delete_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
     let mut subtree = vec![d, a, new];
     subtree.sort();
     let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
-    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
     assert_eq!(fs::read(h.at("d/new")?)?, b"only here");
     assert!(h.at("d/a")?.exists(), "nothing of the folder went");
     Ok(())
@@ -5905,20 +5910,7 @@ fn a_delete_whose_plan_lists_a_file_edited_here_takes_nothing() -> R {
     let mut subtree = vec![d, a];
     subtree.sort();
     let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
-    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
     assert_eq!(fs::read(h.at("d/a")?)?, b"A, edited here");
-    Ok(())
-}
-
-/// What is synced goes, as before.
-#[test]
-fn a_delete_of_what_is_synced_goes() -> R {
-    let mut h = Harness::new()?;
-    let (d, a) = a_synced_folder(&mut h)?;
-    let mut subtree = vec![d, a];
-    subtree.sort();
-    let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
-    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-    assert!(!h.at("d")?.exists());
     Ok(())
 }

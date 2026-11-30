@@ -533,11 +533,11 @@ impl Executor<'_> {
                 "the folder holds something the plan didn't expect",
             ));
         }
-        // Whatever the plan lists, only what was synced here goes (as recovery would judge it
-        // aside): the plan is the one thing that held this, and its own check is a debug one.
-        if !self.db.read(|s| synced(s, &rows))? {
+        // Whatever the plan lists, only what is synced here goes (§7): an item with no base, or
+        // changed since, is the only copy of something, and the plan's own check is a debug one.
+        if !self.db.read(|s| all_synced(s, &rows))? {
             tracing::warn!(
-                "{}: its delete here would take something never synced, or changed since: nothing goes",
+                "{}: not deleted here: the plan lists what isn't synced",
                 row.path
             );
             return Ok(Outcome::stale(

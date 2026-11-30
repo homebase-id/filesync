@@ -82,8 +82,7 @@ pub fn recover_aside(db: &mut StateDb, folder: &FolderCtx) -> Result<AsideOutcom
             continue;
         }
         let rows = db.read(|s| s.local_subtree(&row.path))?;
-        // Each row as its base has it: what the drive's delete took.
-        let synced = db.read(|s| synced(s, &rows))?;
+        let synced = db.read(|s| all_synced(s, &rows))?;
         let named = match parsed {
             layout::AsideEntry::Folder(_) => row.kind == NodeKind::Folder,
             layout::AsideEntry::File(_, hash) => row.hash == Some(hash),
