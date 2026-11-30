@@ -84,7 +84,7 @@ fn writes_refused(c: &Client) -> usize {
 }
 
 /// Makes `c`'s strikes (downloads whose bytes didn't match once) as old as their wait.
-fn strikes_waited(c: &mut Client) -> R {
+fn age_strikes(c: &mut Client) -> R {
     let waited = hbsync_engine::refused::STRUCK_FOR.as_millis() as i64;
     c.engine.db().write(|s| {
         for r in s.all_refused()? {
@@ -109,13 +109,7 @@ fn a_download_that_doesnt_match_twice_is_refused() -> R {
     b.remote.faults().corrupt_downloads = true;
     b.sync()?;
     assert_eq!(b.remote.faults().reads, 1);
-    // Held back for its wait: work left, tried again no sooner.
-    let report = b.sync()?;
-    assert_eq!(b.remote.faults().reads, 1, "not read again yet: {report:?}");
-    assert!(report.unfinished && report.refused.is_empty(), "{report:?}");
-    let wait = report.not_before.ok_or("no wait told")?;
-    assert!(wait <= hbsync_engine::refused::STRUCK_FOR, "{wait:?}");
-    strikes_waited(&mut b)?;
+    age_strikes(&mut b)?;
     let report = b.sync()?;
     assert_eq!(b.remote.faults().reads, 2, "read again once: {report:?}");
     let report = b.sync()?;
@@ -140,13 +134,21 @@ fn a_download_that_didnt_match_once_is_taken_after_its_wait() -> R {
     a.sync()?;
     let mut b = Client::new(&server, "b")?;
     b.remote.faults().corrupt_downloads = true;
-    b.sync()?;
-    // The drive is whole again at once; the second look still waits.
+    let wait = Some(hbsync_engine::refused::STRUCK_FOR);
+    let report = b.sync()?;
+    assert_eq!(report.not_before, wait, "{report:?}");
+    // The drive is whole again at once; the second look still waits: work left, tried again
+    // no sooner.
     b.remote.faults().corrupt_downloads = false;
-    b.sync()?;
-    assert_eq!(b.remote.faults().reads, 1);
+    let report = b.sync()?;
+    assert_eq!(b.remote.faults().reads, 1, "not read again yet: {report:?}");
+    assert!(report.unfinished && report.refused.is_empty(), "{report:?}");
+    assert!(
+        report.not_before.is_some() && report.not_before <= wait,
+        "{report:?}"
+    );
     assert!(!b.root.join("doc.txt").exists());
-    strikes_waited(&mut b)?;
+    age_strikes(&mut b)?;
     let report = b.sync()?;
     assert_eq!(b.read_text("doc.txt")?, "on the drive");
     assert!(

@@ -124,9 +124,9 @@ pub struct SyncReport {
     /// operations were skipped or failed with nodes still pending. Deletes held for a
     /// confirmation never count: another try doesn't let them through.
     pub unfinished: bool,
-    /// Writes on their way to another identity's drive were left for a later sync, or a
-    /// download whose bytes didn't match once ([`crate::refused::STRUCK_FOR`]): the work left
-    /// isn't tried again before this (their server is asked again no sooner).
+    /// The work left isn't tried again before this: writes on their way to another identity's
+    /// drive (their server is asked again no sooner), or a download's second look
+    /// ([`crate::refused::STRUCK_FOR`]).
     pub not_before: Option<Duration>,
     /// How many items have a change on its way to another identity's drive at the sync's
     /// end, or held with those: sent, or to be, and not taken there yet. Among `pending`.

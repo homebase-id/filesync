@@ -4,7 +4,7 @@
 //! sent again while what it would send or fetch is the same: its key ([`key`]) holds all of
 //! that, so any change of the node, here or on the drive, is another operation. A refusal
 //! lasts [`REFUSED_FOR`] at most, and until Sync now. A download's first mismatch holds it back
-//! for [`STRUCK_FOR`]: its second look at that version comes no sooner.
+//! for [`STRUCK_FOR`].
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -20,15 +20,15 @@ pub const REFUSED_FOR: Duration = Duration::from_secs(3600);
 
 /// How long a download whose bytes didn't match once waits before it is read again at that
 /// version: right away, the second read can fall into the same write on the drive as the
-/// first (another computer's update of the file, its bytes stored before its header), and
-/// the two would be one look.
+/// first (another computer's update of the file), and that one write would refuse the
+/// version for the hour.
 pub const STRUCK_FOR: Duration = Duration::from_secs(30);
 
 /// How long `strike` (a download's first mismatch) still holds its download back, as of `now`
 /// (Unix ms); `None`: no longer (nor one from a clock that went back since).
-fn struck_for(strike: &Refused, now: i64) -> Option<Duration> {
-    let since = u64::try_from(now.checked_sub(strike.at)?).ok()?;
-    STRUCK_FOR.checked_sub(Duration::from_millis(since))
+fn wait_left(strike: &Refused, now: i64) -> Option<Duration> {
+    let since = u64::try_from(now.saturating_sub(strike.at)).ok()?;
+    (STRUCK_FOR.checked_sub(Duration::from_millis(since))).filter(|left| !left.is_zero())
 }
 
 /// What [`FolderRefusals::take`] took out of a plan.
@@ -276,7 +276,7 @@ impl FolderRefusals {
             take_refused(
                 std::mem::take(ops),
                 |op| match refusals.get(op) {
-                    Some(r) if r.refused || struck_for(r, now).is_some() => {
+                    Some(r) if r.refused || wait_left(r, now).is_some() => {
                         Ok(key_of(s, op)? == r.key)
                     }
                     _ => Ok(false),
@@ -288,13 +288,14 @@ impl FolderRefusals {
         *ops = kept;
         let mut taken = Taken::default();
         for op in out {
-            match refusals.get(&op) {
-                Some(r) if !r.refused => {
-                    let wait = struck_for(r, now).unwrap_or_default();
-                    taken.struck.push((op, wait));
-                }
-                r => {
-                    let why = r.map_or_else(String::new, |r| r.why.clone());
+            let record = refusals.get(&op);
+            match record
+                .filter(|r| !r.refused)
+                .and_then(|r| wait_left(r, now))
+            {
+                Some(wait) => taken.struck.push((op, wait)),
+                None => {
+                    let why = record.map_or_else(String::new, |r| r.why.clone());
                     taken.refused.push((op, why));
                 }
             }
