@@ -20,9 +20,9 @@ pub const REFUSED_FOR: Duration = Duration::from_secs(3600);
 
 /// How long a download whose bytes didn't match once waits before it is read again at that
 /// version: right away, the second read can fall into the same write on the drive as the
-/// first (another computer's update of the file: seen live, a request of 0.8 s; why the
-/// drive gives such a read isn't verified), and that one write would refuse the version for
-/// the hour.
+/// first (another computer's update of the file: the drive's cached header is the old
+/// version's until the write's commit returns, `docs/spec/homebase-api-notes.md`, Known
+/// gaps), and that one write would refuse the version for the hour.
 pub const STRUCK_FOR: Duration = Duration::from_secs(30);
 
 /// How long `strike` (a download's first mismatch) still holds its download back for
@@ -423,6 +423,27 @@ mod tests {
     use hbsync_types::{NodeKind, Tags};
 
     use super::*;
+
+    /// A strike holds its download for its wait: not for the last second of it, nor from a
+    /// clock that went back, nor where the wait is none.
+    #[test]
+    fn a_strike_holds_for_its_wait() {
+        let strike = Refused {
+            node: NodeId::new(),
+            op: "LocalDownload".into(),
+            key: String::new(),
+            refused: false,
+            why: String::new(),
+            at: 100_000,
+        };
+        let left = |now| wait_left(&strike, now, STRUCK_FOR);
+        assert_eq!(left(100_000), Some(STRUCK_FOR));
+        assert_eq!(left(110_000), Some(Duration::from_secs(20)));
+        assert_eq!(left(129_500), None, "under a second left is over");
+        assert_eq!(left(130_000), None);
+        assert_eq!(left(99_000), None, "the clock went back");
+        assert_eq!(wait_left(&strike, 100_000, Duration::ZERO), None);
+    }
 
     fn create(node: NodeId, parent: NodeId, kind: NodeKind) -> Op {
         Op::RemoteCreate {

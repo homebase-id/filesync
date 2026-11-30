@@ -158,6 +158,25 @@ fn a_download_that_didnt_match_once_is_taken_after_its_wait() -> R {
     Ok(())
 }
 
+/// A newer version on the drive is another download: it doesn't wait for the strike of the one
+/// before it.
+#[test]
+fn a_newer_version_doesnt_wait_for_a_strike() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("doc.txt", "on the drive")?;
+    a.sync()?;
+    let mut b = Client::new(&server, "b")?;
+    b.remote.faults().corrupt_downloads = true;
+    b.sync()?;
+    b.remote.faults().corrupt_downloads = false;
+    a.write("doc.txt", "newer")?;
+    a.sync()?;
+    b.sync()?;
+    assert_eq!(b.read_text("doc.txt")?, "newer");
+    Ok(())
+}
+
 /// Once the drive said it is full, the uploads queued behind the refused one don't send their
 /// bytes only to hear so too.
 #[test]

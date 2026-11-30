@@ -585,6 +585,9 @@ impl<'a> Executor<'a> {
                 })?;
                 self.report.refused = true;
                 self.report.news.behind = true;
+                if let Op::LocalDownload { name, .. } = &op {
+                    tracing::info!("{name}: {why}: read again after a wait");
+                }
                 self.report.skipped.push((op, Skip::Stale(why)));
             }
             Outcome::Stop(stopped) => {
