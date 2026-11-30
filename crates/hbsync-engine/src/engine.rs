@@ -45,6 +45,9 @@ pub struct EngineConfig {
     pub batch: usize,
     /// The mass-delete guard's settings, as each plan takes them.
     pub guard: DeleteGuard,
+    /// How long a download's first mismatch holds it back ([`crate::refused::STRUCK_FOR`];
+    /// none in tests whose syncs are milliseconds apart).
+    pub struck_for: Duration,
     /// Tests: every plan from a narrow view ([`view::build_narrow`]) is checked against one
     /// from whole folders ([`view::build_input`]).
     #[cfg(feature = "testkit")]
@@ -66,6 +69,7 @@ impl EngineConfig {
             max_rounds: 8,
             batch: 20_000,
             guard: DeleteGuard::default(),
+            struck_for: crate::refused::STRUCK_FOR,
             #[cfg(feature = "testkit")]
             check_narrow: false,
             #[cfg(feature = "testkit")]
@@ -124,8 +128,9 @@ pub struct SyncReport {
     /// operations were skipped or failed with nodes still pending. Deletes held for a
     /// confirmation never count: another try doesn't let them through.
     pub unfinished: bool,
-    /// Writes on their way to another identity's drive were left for a later sync: the work
-    /// left isn't tried again before this (their server is asked again no sooner).
+    /// The work left isn't tried again before this, the soonest of: writes on their way to
+    /// another identity's drive (their server is asked again no sooner), a download's second
+    /// look ([`crate::refused::STRUCK_FOR`]).
     pub not_before: Option<Duration>,
     /// How many items have a change on its way to another identity's drive at the sync's
     /// end, or held with those: sent, or to be, and not taken there yet. Among `pending`.
@@ -1417,10 +1422,21 @@ impl Engine {
         report.conflicts.extend(plan.conflicts);
         let mut ops = plan.ops;
         let case_insensitive = self.cfg.folder.case_insensitive;
-        let (refusals, refused) = self
-            .refusals
-            .take(&mut self.db, &mut ops, case_insensitive)?;
-        report.refused.extend(refused);
+        let (refusals, taken) = self.refusals.take(
+            &mut self.db,
+            &mut ops,
+            case_insensitive,
+            self.cfg.struck_for,
+        )?;
+        report.refused.extend(taken.refused);
+        // A download whose bytes didn't match once: left for a sync no sooner than its wait.
+        for (op, wait) in taken.struck {
+            report.not_before = crate::time::sooner(report.not_before, Some(wait));
+            let why = "its bytes didn't match what the drive says: read again shortly";
+            report
+                .skipped
+                .push((op, crate::exec::Skip::Waiting(why.into())));
+        }
         // Each mark as the page read it: one made since (another engine's pull, an
         // announcement) may be of a change the plan didn't see, and stays. With the clearing,
         // a clash's loser outside the page the run is sent to rename is marked

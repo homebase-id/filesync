@@ -1238,6 +1238,19 @@ shares a folder writes the rows of what is in it then (**[verified]** chat-kmp
   up to 50 GiB (`MAX_FILE`, its own cap for an upload with no resume).
 - App clients can't read the drive's `requirePayloadHashes` **[verified]** (`ClientDriveData`
   has no such field); the client always sends hashes.
+- **Just after a write commits, a header read can still give the file's old version from the
+  server's cache** (odin-core #2226, open; filesync #534). The feed lists the new version
+  from the database while a header read, and the payload read that takes its payload from
+  that header, still answer with the old one: the cache is cleared only after the commit
+  returns, and the commit can take long (0.8 s seen on a busy disk, SQLite). Seen live on the
+  dev server, 2026-11-28: during another client's `PATCH`, two reads 34 ms apart each gave
+  the first bytes of the old payload, in the new version's size, which don't hash to the new
+  version's hash. **[verified]** in the server's log and in `UpdateBatchAsync`
+  (`DriveStorageServiceBase.cs`) by the session that runs the dev server, 2026-11-30; that
+  the 0.8 s was the commit itself is inferred. The client checks every download's hash, so
+  such bytes are never put in place; it reads again at that version no sooner than 30 s later
+  (sync semantics §8a, Refused). Once #2226 is fixed the wait stays: it costs nothing where
+  no read mismatches.
 - **The feed could hide a write until the next one** (fixed in odin-core #1906, 2026-10-09)
   **[verified, tried]**: `QueryBatchCached` cached query-batch results until the next write
   to the drive, and an `anyChangeDate` result depends on the clock (`modified < now`). A

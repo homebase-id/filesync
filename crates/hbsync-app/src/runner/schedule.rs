@@ -218,8 +218,8 @@ pub(crate) enum Synced {
     /// Stopped by a pause or a stop: the rest waits for resume.
     Stopped,
     /// Work left that another try may do (`SyncReport::unfinished`); `progressed`: this sync
-    /// did some; `not_before`: what is left waits for another identity's server, asked again
-    /// no sooner (`SyncReport::not_before`).
+    /// did some; `not_before`: what is left is tried again no sooner
+    /// (`SyncReport::not_before`).
     Unfinished {
         progressed: bool,
         not_before: Option<Duration>,

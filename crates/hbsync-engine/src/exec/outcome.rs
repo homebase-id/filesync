@@ -140,7 +140,7 @@ pub enum Skip {
     /// operation needed isn't so any more): the next plan decides again.
     Stale(String),
     /// Another operation of the plan must go first and didn't (held or failed: that one says
-    /// why).
+    /// why), or a wait of its own isn't over (a write on its way, a download's second look).
     Waiting(String),
     /// This device can't do it as planned: a name or path it can't hold, access denied, a
     /// fault of its own.

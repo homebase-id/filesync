@@ -3,7 +3,8 @@
 //! give), or a download whose bytes didn't match twice at one version. Such an operation isn't
 //! sent again while what it would send or fetch is the same: its key ([`key`]) holds all of
 //! that, so any change of the node, here or on the drive, is another operation. A refusal
-//! lasts [`REFUSED_FOR`] at most, and until Sync now.
+//! lasts [`REFUSED_FOR`] at most, and until Sync now. A download's first mismatch holds it back
+//! for [`STRUCK_FOR`].
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -16,6 +17,31 @@ use crate::reconcile::{Op, Requirement};
 
 /// How long a refusal holds its operation back: then it is sent once more.
 pub const REFUSED_FOR: Duration = Duration::from_secs(3600);
+
+/// How long a download whose bytes didn't match once waits before it is read again at that
+/// version: right away, the second read can fall into the same write on the drive as the
+/// first (another computer's update of the file: the drive's cached header is the old
+/// version's until the write's commit returns, `docs/spec/homebase-api-notes.md`, Known
+/// gaps), and that one write would refuse the version for the hour.
+pub const STRUCK_FOR: Duration = Duration::from_secs(30);
+
+/// How long `strike` (a download's first mismatch) still holds its download back for
+/// `struck_for`, as of `now` (Unix ms); `None`: no longer (nor one from a clock that went back
+/// since). Under a second left is over: the runner times its retry by another clock.
+fn wait_left(strike: &Refused, now: i64, struck_for: Duration) -> Option<Duration> {
+    let since = u64::try_from(now.saturating_sub(strike.at)).ok()?;
+    (struck_for.checked_sub(Duration::from_millis(since)))
+        .filter(|left| *left >= Duration::from_secs(1))
+}
+
+/// What [`FolderRefusals::take`] took out of a plan.
+#[derive(Debug, Default)]
+pub(crate) struct Taken {
+    /// The operations refused as they are, with why.
+    pub refused: Vec<(Op, String)>,
+    /// The downloads a first mismatch holds back, each with how long still.
+    pub struck: Vec<(Op, Duration)>,
+}
 
 /// The key of `op`, which sends the local file `content` (its hash, size, time and executable
 /// bit) if it uploads: every input of the operation, so another key is another operation.
@@ -235,24 +261,28 @@ pub(crate) struct FolderRefusals {
 
 impl FolderRefusals {
     /// The folder's refusals that still hold ([`REFUSED_FOR`]; older ones are forgotten), and
-    /// the operations of `ops` refused as they are taken out, with what waits for them
-    /// ([`take_refused`]; names compared as the folder does, `case_insensitive`): the refusals,
-    /// for the run, and the refused, with why.
+    /// the operations of `ops` refused as they are, or held back by a first mismatch (for
+    /// `struck_for`), taken out, with what waits for them ([`take_refused`]; names compared
+    /// as the folder does, `case_insensitive`): the refusals, for the run, and what was taken.
     pub(crate) fn take(
         &mut self,
         db: &mut StateDb,
         ops: &mut Vec<Op>,
         case_insensitive: bool,
-    ) -> Result<(Refusals, Vec<(Op, String)>), StateError> {
+        struck_for: Duration,
+    ) -> Result<(Refusals, Taken), StateError> {
         let refusals = self.load(db)?;
         if refusals.is_empty() {
-            return Ok((refusals, Vec::new()));
+            return Ok((refusals, Taken::default()));
         }
+        let now = unix_now_ms();
         let (kept, out) = db.read(|s| {
             take_refused(
                 std::mem::take(ops),
                 |op| match refusals.get(op) {
-                    Some(r) if r.refused => Ok(key_of(s, op)? == r.key),
+                    Some(r) if r.refused || wait_left(r, now, struck_for).is_some() => {
+                        Ok(key_of(s, op)? == r.key)
+                    }
                     _ => Ok(false),
                 },
                 |node| place_of(s, node),
@@ -260,16 +290,21 @@ impl FolderRefusals {
             )
         })?;
         *ops = kept;
-        let out = out
-            .into_iter()
-            .map(|op| {
-                let why = refusals
-                    .get(&op)
-                    .map_or_else(String::new, |r| r.why.clone());
-                (op, why)
-            })
-            .collect();
-        Ok((refusals, out))
+        let mut taken = Taken::default();
+        for op in out {
+            let record = refusals.get(&op);
+            match record
+                .filter(|r| !r.refused)
+                .and_then(|r| wait_left(r, now, struck_for))
+            {
+                Some(wait) => taken.struck.push((op, wait)),
+                None => {
+                    let why = record.map_or_else(String::new, |r| r.why.clone());
+                    taken.refused.push((op, why));
+                }
+            }
+        }
+        Ok((refusals, taken))
     }
 
     /// The folder's refusals that still hold; older ones are forgotten.
@@ -388,6 +423,27 @@ mod tests {
     use hbsync_types::{NodeKind, Tags};
 
     use super::*;
+
+    /// A strike holds its download for its wait: not for the last second of it, nor from a
+    /// clock that went back, nor where the wait is none.
+    #[test]
+    fn a_strike_holds_for_its_wait() {
+        let strike = Refused {
+            node: NodeId::new(),
+            op: "LocalDownload".into(),
+            key: String::new(),
+            refused: false,
+            why: String::new(),
+            at: 100_000,
+        };
+        let left = |now| wait_left(&strike, now, STRUCK_FOR);
+        assert_eq!(left(100_000), Some(STRUCK_FOR));
+        assert_eq!(left(110_000), Some(Duration::from_secs(20)));
+        assert_eq!(left(129_500), None, "under a second left is over");
+        assert_eq!(left(130_000), None);
+        assert_eq!(left(99_000), None, "the clock went back");
+        assert_eq!(wait_left(&strike, 100_000, Duration::ZERO), None);
+    }
 
     fn create(node: NodeId, parent: NodeId, kind: NodeKind) -> Op {
         Op::RemoteCreate {
