@@ -124,8 +124,9 @@ pub struct SyncReport {
     /// operations were skipped or failed with nodes still pending. Deletes held for a
     /// confirmation never count: another try doesn't let them through.
     pub unfinished: bool,
-    /// Writes on their way to another identity's drive were left for a later sync: the work
-    /// left isn't tried again before this (their server is asked again no sooner).
+    /// Writes on their way to another identity's drive were left for a later sync, or a
+    /// download whose bytes didn't match once ([`crate::refused::STRUCK_FOR`]): the work left
+    /// isn't tried again before this (their server is asked again no sooner).
     pub not_before: Option<Duration>,
     /// How many items have a change on its way to another identity's drive at the sync's
     /// end, or held with those: sent, or to be, and not taken there yet. Among `pending`.
@@ -1417,10 +1418,18 @@ impl Engine {
         report.conflicts.extend(plan.conflicts);
         let mut ops = plan.ops;
         let case_insensitive = self.cfg.folder.case_insensitive;
-        let (refusals, refused) = self
+        let (refusals, taken) = self
             .refusals
             .take(&mut self.db, &mut ops, case_insensitive)?;
-        report.refused.extend(refused);
+        report.refused.extend(taken.refused);
+        // A download whose bytes didn't match once: left for a sync no sooner than its wait.
+        for (op, wait) in taken.struck {
+            report.not_before = crate::time::sooner(report.not_before, Some(wait));
+            let why = "its bytes didn't match what the drive says: read again shortly";
+            report
+                .skipped
+                .push((op, crate::exec::Skip::Waiting(why.into())));
+        }
         // Each mark as the page read it: one made since (another engine's pull, an
         // announcement) may be of a change the plan didn't see, and stays. With the clearing,
         // a clash's loser outside the page the run is sent to rename is marked

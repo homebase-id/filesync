@@ -83,9 +83,22 @@ fn writes_refused(c: &Client) -> usize {
     c.remote.faults().refused
 }
 
-/// A download whose bytes don't match what the drive says they are is read again once (the
-/// drive may have been written meanwhile); a second time at that version it is refused, not
-/// downloaded again every sync.
+/// Makes `c`'s strikes (downloads whose bytes didn't match once) as old as their wait.
+fn strikes_waited(c: &mut Client) -> R {
+    let waited = hbsync_engine::refused::STRUCK_FOR.as_millis() as i64;
+    c.engine.db().write(|s| {
+        for r in s.all_refused()? {
+            let at = r.at - waited;
+            s.folder().put_refused(&hbsync_state::Refused { at, ..r })?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// A download whose bytes don't match what the drive says they are is read again once, and
+/// not right away (the drive may be in the middle of a write of it); a second time at that
+/// version it is refused, not downloaded again every sync.
 #[test]
 fn a_download_that_doesnt_match_twice_is_refused() -> R {
     let server = server();
@@ -96,6 +109,13 @@ fn a_download_that_doesnt_match_twice_is_refused() -> R {
     b.remote.faults().corrupt_downloads = true;
     b.sync()?;
     assert_eq!(b.remote.faults().reads, 1);
+    // Held back for its wait: work left, tried again no sooner.
+    let report = b.sync()?;
+    assert_eq!(b.remote.faults().reads, 1, "not read again yet: {report:?}");
+    assert!(report.unfinished && report.refused.is_empty(), "{report:?}");
+    let wait = report.not_before.ok_or("no wait told")?;
+    assert!(wait <= hbsync_engine::refused::STRUCK_FOR, "{wait:?}");
+    strikes_waited(&mut b)?;
     let report = b.sync()?;
     assert_eq!(b.remote.faults().reads, 2, "read again once: {report:?}");
     let report = b.sync()?;
@@ -107,6 +127,33 @@ fn a_download_that_doesnt_match_twice_is_refused() -> R {
     b.engine.clear_refused()?;
     b.sync()?;
     assert_eq!(b.read_text("doc.txt")?, "on the drive");
+    Ok(())
+}
+
+/// A download that fell into a write of its file on the drive (its bytes not matching once) is
+/// taken at its second look, after its wait: not refused at that version.
+#[test]
+fn a_download_that_didnt_match_once_is_taken_after_its_wait() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("doc.txt", "on the drive")?;
+    a.sync()?;
+    let mut b = Client::new(&server, "b")?;
+    b.remote.faults().corrupt_downloads = true;
+    b.sync()?;
+    // The drive is whole again at once; the second look still waits.
+    b.remote.faults().corrupt_downloads = false;
+    b.sync()?;
+    assert_eq!(b.remote.faults().reads, 1);
+    assert!(!b.root.join("doc.txt").exists());
+    strikes_waited(&mut b)?;
+    let report = b.sync()?;
+    assert_eq!(b.read_text("doc.txt")?, "on the drive");
+    assert!(
+        report.refused.is_empty() && !report.unfinished,
+        "{report:?}"
+    );
+    assert!(b.engine.db().read(|s| s.all_refused())?.is_empty());
     Ok(())
 }
 

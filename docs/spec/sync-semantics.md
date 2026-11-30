@@ -765,7 +765,10 @@ expected fingerprint is treated as done.
   when it keeps coming back. Any change
   of the node, here or on the drive, is another key, and is sent. A refusal lasts an hour at
   most, and until Sync now; the operation done forgets it. A download whose bytes didn't match
-  once reads the drive again first: it may have been written meanwhile.
+  once reads the drive again first: it may have been written meanwhile. At the same version it
+  is read again no sooner than 30 s later, the sync left unfinished till then: right away, the
+  second read can fall into the same write on the drive as the first (another computer's
+  update of the file), and one such write would refuse the version for the hour.
 - **Retry within a plan.** An operation blocked only by order (target parent not created yet,
   a folder temporarily inside its own destination) goes to the back of the queue.
 - **Parking.** If a target name is held by a node the plan is about to move, delete or replace,

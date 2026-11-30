@@ -3,7 +3,8 @@
 //! give), or a download whose bytes didn't match twice at one version. Such an operation isn't
 //! sent again while what it would send or fetch is the same: its key ([`key`]) holds all of
 //! that, so any change of the node, here or on the drive, is another operation. A refusal
-//! lasts [`REFUSED_FOR`] at most, and until Sync now.
+//! lasts [`REFUSED_FOR`] at most, and until Sync now. A download's first mismatch holds it back
+//! for [`STRUCK_FOR`]: its second look at that version comes no sooner.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -16,6 +17,28 @@ use crate::reconcile::{Op, Requirement};
 
 /// How long a refusal holds its operation back: then it is sent once more.
 pub const REFUSED_FOR: Duration = Duration::from_secs(3600);
+
+/// How long a download whose bytes didn't match once waits before it is read again at that
+/// version: right away, the second read can fall into the same write on the drive as the
+/// first (another computer's update of the file, its bytes stored before its header), and
+/// the two would be one look.
+pub const STRUCK_FOR: Duration = Duration::from_secs(30);
+
+/// How long `strike` (a download's first mismatch) still holds its download back, as of `now`
+/// (Unix ms); `None`: no longer (nor one from a clock that went back since).
+fn struck_for(strike: &Refused, now: i64) -> Option<Duration> {
+    let since = u64::try_from(now.checked_sub(strike.at)?).ok()?;
+    STRUCK_FOR.checked_sub(Duration::from_millis(since))
+}
+
+/// What [`FolderRefusals::take`] took out of a plan.
+#[derive(Debug, Default)]
+pub(crate) struct Taken {
+    /// The operations refused as they are, with why.
+    pub refused: Vec<(Op, String)>,
+    /// The downloads a first mismatch holds back, each with how long still.
+    pub struck: Vec<(Op, Duration)>,
+}
 
 /// The key of `op`, which sends the local file `content` (its hash, size, time and executable
 /// bit) if it uploads: every input of the operation, so another key is another operation.
@@ -235,24 +258,27 @@ pub(crate) struct FolderRefusals {
 
 impl FolderRefusals {
     /// The folder's refusals that still hold ([`REFUSED_FOR`]; older ones are forgotten), and
-    /// the operations of `ops` refused as they are taken out, with what waits for them
-    /// ([`take_refused`]; names compared as the folder does, `case_insensitive`): the refusals,
-    /// for the run, and the refused, with why.
+    /// the operations of `ops` refused as they are, or held back by a first mismatch
+    /// ([`STRUCK_FOR`]), taken out, with what waits for them ([`take_refused`]; names compared
+    /// as the folder does, `case_insensitive`): the refusals, for the run, and what was taken.
     pub(crate) fn take(
         &mut self,
         db: &mut StateDb,
         ops: &mut Vec<Op>,
         case_insensitive: bool,
-    ) -> Result<(Refusals, Vec<(Op, String)>), StateError> {
+    ) -> Result<(Refusals, Taken), StateError> {
         let refusals = self.load(db)?;
         if refusals.is_empty() {
-            return Ok((refusals, Vec::new()));
+            return Ok((refusals, Taken::default()));
         }
+        let now = unix_now_ms();
         let (kept, out) = db.read(|s| {
             take_refused(
                 std::mem::take(ops),
                 |op| match refusals.get(op) {
-                    Some(r) if r.refused => Ok(key_of(s, op)? == r.key),
+                    Some(r) if r.refused || struck_for(r, now).is_some() => {
+                        Ok(key_of(s, op)? == r.key)
+                    }
                     _ => Ok(false),
                 },
                 |node| place_of(s, node),
@@ -260,16 +286,20 @@ impl FolderRefusals {
             )
         })?;
         *ops = kept;
-        let out = out
-            .into_iter()
-            .map(|op| {
-                let why = refusals
-                    .get(&op)
-                    .map_or_else(String::new, |r| r.why.clone());
-                (op, why)
-            })
-            .collect();
-        Ok((refusals, out))
+        let mut taken = Taken::default();
+        for op in out {
+            match refusals.get(&op) {
+                Some(r) if !r.refused => {
+                    let wait = struck_for(r, now).unwrap_or_default();
+                    taken.struck.push((op, wait));
+                }
+                r => {
+                    let why = r.map_or_else(String::new, |r| r.why.clone());
+                    taken.refused.push((op, why));
+                }
+            }
+        }
+        Ok((refusals, taken))
     }
 
     /// The folder's refusals that still hold; older ones are forgotten.
