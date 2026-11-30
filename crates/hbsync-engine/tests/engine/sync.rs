@@ -1000,6 +1000,7 @@ fn a_folder_that_is_gone_isnt_made_again_by_a_sync() -> R {
 /// name the old place, where nothing is any more (filesync #532).
 #[test]
 fn a_change_below_a_folder_the_engine_then_moves_is_read() -> R {
+    use std::time::Duration;
     let server = server();
     let mut a = Client::new(&server, "a")?;
     let mut b = Client::new(&server, "b")?;
@@ -1021,7 +1022,7 @@ fn a_change_below_a_folder_the_engine_then_moves_is_read() -> R {
     a.sync()?;
     b.write("top/deep/in/new.txt", "new")?;
     fs::remove_file(b.root.join("top/deep/in/going.txt"))?;
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::thread::sleep(Duration::from_millis(200));
     // The engine carries out a's move first, as a pass does that is woken by the drive.
     let moved = b.engine.sync("2026-10-08", true)?;
     assert!(
@@ -1036,7 +1037,7 @@ fn a_change_below_a_folder_the_engine_then_moves_is_read() -> R {
     while quiet < 15 {
         match b
             .engine
-            .observe(&mut observer, std::time::Duration::from_millis(100))?
+            .observe(&mut observer, Duration::from_millis(100))?
         {
             Some(_) => quiet = 0,
             None => quiet += 1,

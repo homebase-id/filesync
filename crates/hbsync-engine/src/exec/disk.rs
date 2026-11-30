@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use hbsync_local::layout;
 use hbsync_platform::{RelPath, ops, tags};
 use hbsync_state::{FolderTx, StateDb, StateError};
-use hbsync_types::Tags;
+use hbsync_types::{NodeKind, Tags};
 
 use super::{FailPoint, Hooks};
 use crate::folder::FolderCtx;
@@ -126,18 +126,17 @@ impl<'a> Disk<'a> {
         put_ordered(db, &self.abs(path), put)
     }
 
-    /// Renames `from` to `to` on disk, never over anything ([`rename_ordered`]). A folder is
-    /// noted as moved ([`StateDb::moved`]): all of it is read again at `to` before the next
-    /// plan, for what changed below it while its watcher's events still name `from`.
+    /// Renames `from`, a `kind`, to `to` on disk, never over anything ([`rename_ordered`]). A
+    /// folder is read again at `to` before the next plan ([`StateDb::moved`]).
     pub(super) fn rename(
         &self,
         db: &mut StateDb,
         from: &RelPath,
         to: &RelPath,
+        kind: NodeKind,
     ) -> Result<io::Result<()>, StateError> {
-        let at = self.abs(to);
-        let renamed = rename_ordered(db, &self.abs(from), &at)?;
-        if renamed.is_ok() && fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
+        let renamed = rename_ordered(db, &self.abs(from), &self.abs(to))?;
+        if renamed.is_ok() && kind == NodeKind::Folder {
             db.moved(to);
         }
         Ok(renamed)

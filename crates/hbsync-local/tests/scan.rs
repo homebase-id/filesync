@@ -260,35 +260,39 @@ fn a_rescan_below_an_item_aside_keeps_its_rows() -> R {
     Ok(())
 }
 
-/// A folder its owner moved itself is read in full ([`hbsync_local::rescan_trees`]): a
-/// listing stops at every folder still the one on record, so what changed deep below while
-/// no event could name it there stays unread (filesync #532). One that isn't where it was
-/// said to be is rescanned as any folder, not the folder above it in full.
+/// A folder read in full ([`hbsync_local::rescan_trees`]) shows what changed deep below it,
+/// where a listing stops at every folder still the one on record (filesync #532).
 #[test]
-fn a_tree_is_read_in_full_and_one_that_went_is_not() -> R {
-    use hbsync_local::rescan_trees;
+fn a_tree_is_read_in_full() -> R {
     let mut f = Fixture::new()?;
     f.write("d/sub/deep/old.txt", b"old")?;
     f.write("d/sub/deep/kept.txt", b"kept")?;
-    f.write("e/sub/kept.txt", b"kept")?;
     f.scan()?;
     let root = f.root().to_path_buf();
     f.write("d/sub/deep/new.txt", b"new")?;
     fs::remove_file(root.join("d/sub/deep/old.txt"))?;
-    f.write("e/sub/new.txt", b"new")?;
 
     let listed = rescan_dirs(&mut f.db, &root, &[p("d")], &f.opts)?;
     assert_eq!((listed.added, listed.removed), (0, 0), "{listed:?}");
-    // Gone (or never there): the folder above it is listed, and nothing below `e` is read.
-    let went = rescan_trees(&mut f.db, &root, &[p("gone/away")], &f.opts)?;
-    assert_eq!((went.added, went.removed), (0, 0), "{went:?}");
-    let read = rescan_trees(&mut f.db, &root, &[p("d")], &f.opts)?;
+    let read = hbsync_local::rescan_trees(&mut f.db, &root, &[p("d")], &f.opts)?;
     assert_eq!((read.added, read.removed), (1, 1), "{read:?}");
     assert!(
         f.db.read(|s| s.get_local(&p("d/sub/deep/new.txt")))?
             .is_some()
     );
-    assert!(f.db.read(|s| s.get_local(&p("e/sub/new.txt")))?.is_none());
+    Ok(())
+}
+
+/// A tree that isn't at its path any more is left out: the folder above it isn't read for it.
+#[test]
+fn a_tree_that_went_is_not_read() -> R {
+    let mut f = Fixture::new()?;
+    f.write("e/kept.txt", b"kept")?;
+    f.scan()?;
+    let root = f.root().to_path_buf();
+    f.write("new.txt", b"new")?;
+    let went = hbsync_local::rescan_trees(&mut f.db, &root, &[p("gone/away")], &f.opts)?;
+    assert_eq!(went.added, 0, "{went:?}");
     Ok(())
 }
 

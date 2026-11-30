@@ -99,7 +99,7 @@ pub(super) fn restore_parked(
     row: &LocalRow,
     to: &RelPath,
 ) -> Result<io::Result<LocalRow>, StateError> {
-    if let Err(e) = disk.rename(db, &row.path, to)? {
+    if let Err(e) = disk.rename(db, &row.path, to, row.kind)? {
         return Ok(Err(e));
     }
     let refreshed = renamed_row(disk.root(), row, to);

@@ -1268,10 +1268,8 @@ impl Engine {
     }
 
     /// Reads the folders this engine moved here since it last did (a move from the drive
-    /// carried out, an item parked or given its name back) in full where they are now: what
-    /// changed below one shortly before is told by the watcher under the path it had, where
-    /// nothing is found any more, and nothing else would read it before a restart (filesync
-    /// #532). One look an entry below each: the price of a folder moved here.
+    /// carried out, an item parked or given its name back) in full where they are now
+    /// ([`rescan_trees`]).
     fn read_moved(&mut self) -> Result<(), EngineError> {
         let moved = self.db.take_moved();
         if !moved.is_empty() {

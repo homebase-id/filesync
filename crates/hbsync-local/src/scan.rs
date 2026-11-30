@@ -170,10 +170,9 @@ pub fn rescan_dirs(
 /// Reads everything below each of `trees` again: folders the caller itself just moved on
 /// disk, their rows with them. What changed below one shortly before its move is told by the
 /// watcher under the path it had then, where nothing is any more, and a listing of the
-/// folder it is in now finds it unchanged (the row is the folder's) and doesn't go in: so all
-/// of it is walked once, one look an entry, nothing read but what changed. One that isn't
-/// the folder recorded at its path any more (moved again since) is rescanned as any folder
-/// ([`rescan_dirs`]).
+/// folder it is in now doesn't go into it (still the folder on record): so all of it is
+/// walked once, one look an entry, nothing read but what changed (filesync #532). One that
+/// isn't at its path any more is left out.
 pub fn rescan_trees(
     db: &mut StateDb,
     root: &Path,
@@ -424,7 +423,7 @@ fn look_alone(
 }
 
 /// The differences a rescan of `dirs` ([`rescan_dirs`]) finds; with `whole`, each of them
-/// that is a folder on record walked in full ([`rescan_trees`]).
+/// walked in full ([`rescan_trees`]).
 fn rescan_diff(
     db: &mut StateDb,
     root: &Path,
@@ -433,8 +432,7 @@ fn rescan_diff(
     opts: &ScanOptions,
     report: &mut ScanReport,
 ) -> Result<Diff, StateError> {
-    // Those walked in full first, each kind in path order: what lies below one is covered.
-    let mut targets: BTreeSet<(bool, RelPath)> = BTreeSet::new();
+    let mut targets = BTreeSet::new();
     for dir in dirs {
         // Never look inside filtered folders (the client's own state, junk, ignored folders),
         // whoever reported them. Their parent's rescan notices one that just became filtered.
@@ -447,31 +445,19 @@ fn rescan_diff(
         while db.read(|s| known_folder(s, &at))?.is_none() {
             at = at.parent().unwrap_or_default();
         }
-        // (Walked in full only where it still is: not the folder above one that went.)
-        targets.insert((!(whole && at == *dir), at));
+        // One to walk in full that isn't there any more is left to what moved it since: the
+        // folder above it isn't read for it.
+        if whole && at != *dir {
+            continue;
+        }
+        targets.insert(at);
     }
 
     let mut diff = Diff::default();
     // Subtrees already walked in full; targets inside them are covered.
     let mut covered: Vec<RelPath> = Vec::new();
-    for (listed, dir) in targets {
+    for dir in targets {
         if covered.iter().any(|c| dir.starts_with(c)) {
-            continue;
-        }
-        if !listed {
-            let mut rows = db.read(|s| s.local_subtree(&dir))?;
-            rows.retain(|r| r.path != dir);
-            rows.sort_by(|a, b| a.path.cmp(&b.path)); // walk order
-            let events: Vec<WalkEvent> =
-                Walker::at(root, dir.clone(), &opts.filter, None).collect();
-            diff.append(merge(
-                db,
-                events.into_iter(),
-                DbRows::fixed(rows),
-                opts,
-                report,
-            )?);
-            covered.push(dir);
             continue;
         }
         // Only the direct children are loaded up front; deeper rows only for the folders
@@ -490,7 +476,8 @@ fn rescan_diff(
                 if !is_child(path) {
                     return true; // inside a folder we already decided to walk in full
                 }
-                let unchanged = known_children.get(path) == Some(&(NodeKind::Folder, meta.file_id));
+                let unchanged =
+                    !whole && known_children.get(path) == Some(&(NodeKind::Folder, meta.file_id));
                 if !unchanged {
                     descended.push(path.clone());
                 }

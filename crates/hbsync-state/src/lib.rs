@@ -208,8 +208,7 @@ pub struct StateDb {
     /// The folders writes through this connection marked a node dirty in
     /// ([`StateDb::take_touched`]).
     touched: std::collections::BTreeSet<i64>,
-    /// The folders moved on disk through this connection, their rows with them, not read
-    /// since ([`StateDb::moved`]).
+    /// See [`StateDb::moved`].
     moved: Vec<RelPath>,
     /// Its count of its folder's base files ([`ReadTx::base_file_count`]).
     files: FileCount,
@@ -744,9 +743,8 @@ impl StateDb {
     }
 
     /// The folder now at `to` was just moved there on disk by this connection's owner, its rows
-    /// with it. What changed below it shortly before is told by its watcher under the path it
-    /// had, where nothing is any more: the owner reads all of it again at its new place
-    /// ([`StateDb::take_moved`]) before it plans from its rows.
+    /// with it: the owner reads all of it again there ([`StateDb::take_moved`]) before it plans
+    /// from its rows.
     pub fn moved(&mut self, to: &RelPath) {
         self.moved.push(to.clone());
     }
