@@ -520,7 +520,10 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   computer, an item removed on the drive (or moved where this device doesn't sync it, §10) is
   deleted here outright, and nothing is kept: it is renamed into `.hbsync/aside/` (one rename,
   on its volume), checked there to be exactly what the plan saw, then unlinked, and its rows and
-  bases go in the commit after. A file is checked by its size and mtime and, where ids are
+  bases go in the commit after. Only what is synced here goes: where an item the plan lists has
+  no base, or a file's bytes here aren't the ones its base records, the executor takes nothing
+  and the next plan decides (one base read per item; the planner's own check of this is a debug
+  assertion). A file is checked by its size and mtime and, where ids are
   stable, its id (its ctime moved with the rename), and also by its hash where those can't prove
   its bytes: a volume whose mtimes are coarse or whose ids aren't stable (FAT, exFAT, HFS+, ext2
   and ext3, a network or FUSE volume; probed once per folder). A folder is first looked at where
