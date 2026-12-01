@@ -1015,11 +1015,10 @@ impl LocalObserver {
     /// Looks into the new folders of `report` once more after [`RECHECK`].
     fn note_new_folders(&mut self, report: &ScanReport) {
         if !report.new_folders.is_empty() {
-            // (Those that wait already wait with these: none is looked into sooner.)
-            let at = Instant::now() + RECHECK;
-            let (due, dirs) = self.recheck.get_or_insert_with(|| (at, Vec::new()));
-            *due = at;
-            dirs.extend(report.new_folders.iter().cloned());
+            self.recheck
+                .get_or_insert_with(|| (Instant::now() + RECHECK, Vec::new()))
+                .1
+                .extend(report.new_folders.iter().cloned());
         }
     }
 

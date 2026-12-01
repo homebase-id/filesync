@@ -171,31 +171,27 @@ Folders match by rules 1 and 2 only.
 
 **One pass sees both ends of a move.** A move is told only where the pass that finds an item
 gone from its path also finds it where it is now: a walk, or a watcher's events (they name
-both ends of a rename). Two looks have neither, and are kept from telling a move as a delete
-and a new item:
+both ends of a rename). A look at folders by themselves has only one end, so it doesn't say
+that something is gone while the watcher may still have the other end queued:
 - The engine's look at the folders an operation found not as recorded (§8a) takes what those
-  folders show (an edit, a new item, a move within them), but nothing where one end of a move
-  may be among it: a row whose item isn't at its path and that the look doesn't find, or
-  something there (new, or in place of a file) whose file id a row elsewhere holds. None of
-  that look is taken then (`hbsync_local::look_again`), and the folders are the observer's
-  to look at (`LocalObserver::look_at`): what is gone with no event (one lost) is taken as
-  gone there. Without a watcher they are left to the next walk.
+  folders show (an edit, a new item, a move within them), unless a row's item isn't at its
+  path and the look doesn't find it. None of that look is taken then
+  (`hbsync_local::look_again`), and the folders are the observer's to look at
+  (`LocalObserver::look_at`). Without a watcher they are left to the next walk.
 - The observer looks at folders once more (new ones after a moment, and those the engine
   asks of) only in a poll that found nothing queued: what the watcher told is taken first,
-  so the rows are where the events put them by the look. (An event that comes between the
-  two is the gap left.) New folders wait together: one found while others wait starts the
-  wait again for all.
+  so the rows are where the events put them by the look, and what is still gone then (its
+  event lost) is gone. (An event that comes between the two is the gap left.)
 
 Told as gone at its old place, a folder moved while a sync worked in it was a new folder
 where it was found next: all in it removed on the drive and sent again, and what another
 device had changed in it back at the old place; in what another identity shares for editing,
 where such a delete is undone (§13), all of it on both sides twice.
 
-Left as they were: the looks crash recovery takes (§8a; recovery judges by the rows), the
-reads of files a plan waits for and of a first run's twins where they list a whole folder
-(`Waited::read`, `adopt::hash_twins`), the observer's look at a file being written, and a
-volume without stable file ids, where the look takes a file moved into its folders as new
-(nothing there tells whose it was). Each can still tell one end of a move alone.
+Other looks can still tell one end of a move alone (filesync #546): the looks crash recovery
+takes (§8a; recovery judges by the rows), the reads of files a plan waits for and of a first
+run's twins where they list a whole folder, the observer's look at a file being written, and
+the engine's look at the folder an item was moved into.
 Engine tests `a_folder_moved_while_its_sync_works_in_it_stays_the_folder`,
 `a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher` and
 `a_folder_a_member_moves_while_its_sync_works_in_it_is_moved_there`, scan test

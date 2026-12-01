@@ -206,19 +206,6 @@ impl ReadTx<'_> {
             .transpose()
     }
 
-    /// Whether a row holds `id` ([`ReadTx::local_by_file_id`] without the rows).
-    pub fn holds_file_id(&self, id: &FileId) -> Result<bool> {
-        let (lo, hi) = codec::file_id_parts(id);
-        let held = self
-            .prep(
-                "SELECT 1 FROM local WHERE folder = $F AND file_id = ?1 AND file_id_hi IS ?2 \
-                 AND volume = ?3 LIMIT 1",
-            )?
-            .query_row(params![lo, hi, id.volume as i64], |_| Ok(()))
-            .optional()?;
-        Ok(held.is_some())
-    }
-
     pub fn local_by_file_id(&self, id: &FileId) -> Result<Vec<LocalRow>> {
         self.local_by_file(id, Some(id.volume))
     }

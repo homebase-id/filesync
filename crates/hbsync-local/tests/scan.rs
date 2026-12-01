@@ -263,10 +263,10 @@ fn a_look_again_takes_nothing_as_gone() -> R {
     assert_eq!((report.moved, f.node("d/z.txt")?), (1, a), "{report:?}");
 
     // The folder moved elsewhere, and an edit beside it: none of the look is taken, asked of
-    // the folder that is gone, of the one it was in or of the one it is in now.
+    // the folder that is gone or of the one it was in.
     fs::rename(root.join("d/sub"), root.join("e/sub"))?;
     f.write("d/z.txt", b"z, edited again")?;
-    for dirs in [[p("d/sub")], [p("d")], [p("e")]] {
+    for dirs in [[p("d/sub")], [p("d")]] {
         assert!(hbsync_local::look_again(&mut f.db, &root, &dirs, &f.opts)?.is_none());
     }
     assert_eq!((f.node("d/sub")?, f.node("d/sub/b.txt")?), (sub, b));

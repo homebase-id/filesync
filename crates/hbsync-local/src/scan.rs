@@ -170,11 +170,11 @@ pub fn rescan_dirs(
 }
 
 /// [`rescan_dirs`] for one who has no word of what happened in `dirs` (the engine, after an
-/// operation found an item not as recorded): what the folders show is taken, but where one
-/// end of a move may be among it (a row gone that this look doesn't find, or something there
-/// that a row elsewhere holds) nothing of the look is (`None`): the observer's pass, which
-/// sees both ends, tells where it went, and looks at `dirs` then
-/// ([`crate::LocalObserver::look_at`]; sync semantics §3).
+/// operation found an item not as recorded): what the folders show is taken, unless a row of
+/// theirs is gone and this look doesn't find it. Then nothing of the look is (`None`): a
+/// folder moved meanwhile is gone from here, and only the observer's pass, which sees both
+/// ends, tells where it went. It looks at `dirs` then ([`crate::LocalObserver::look_at`];
+/// sync semantics §3).
 pub fn look_again(
     db: &mut StateDb,
     root: &Path,
@@ -183,29 +183,6 @@ pub fn look_again(
 ) -> Result<Option<ScanReport>, StateError> {
     let mut report = ScanReport::default();
     let diff = rescan_diff(db, root, dirs, &[], opts, &mut report)?;
-    // The other end of a move: what is new here but held by a row elsewhere (one this look
-    // doesn't find gone) is that row's item, which the pass that sees it gone there tells.
-    if opts.fs_family.has_stable_file_ids() {
-        let gone: HashSet<FileId> = (diff.removed.iter())
-            .map(|r| r.fingerprint.file_id)
-            .collect();
-        // (Also a file moved onto a name the folders had: its row there has another id.)
-        let switched = (diff.changed.iter())
-            .filter(|(row, meta)| row.fingerprint.file_id != meta.file_id)
-            .map(|(_, meta)| meta.file_id);
-        let new = diff.added.iter().map(|(_, meta)| meta.file_id);
-        let held = db.read(|s| {
-            for id in new.chain(switched).filter(|id| !gone.contains(id)) {
-                if s.holds_file_id(&id)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })?;
-        if held {
-            return Ok(None);
-        }
-    }
     let plan = resolve(db, root, diff, opts, &mut report)?;
     if report.removed > 0 {
         return Ok(None);
