@@ -19,10 +19,10 @@ file at 50 GiB itself (`MAX_FILE`: an upload has no resume). Uploads need odin-c
 payload hash, #1935): the client sends a payload's hashes after it, reading the source once. Deletes
 are guarded by their version from odin-core v0.1.960 (PR #1931, #1903; **[verified]**). The feed
 needs odin-core v0.1.962 or newer (PRs #1967, minimal `query-batch`, and #1968, `hard-delete-batch`); the notification socket's
-minimal events need odin-core #1970 (not released yet), and leaving out this client's own writes
-(`excludeOwnWrites`, with the write's time in every write answer) odin-core #1971 (not merged yet;
-a client registration per computer, so two computers sharing one token don't hear each other).
-The feed needs odin-core with PR #1973 (merged as 4eb50e5db, after v0.1.962; #1909): a server
+minimal events need odin-core v0.1.963 or newer (PR #1970), as does leaving out this client's own
+writes (`excludeOwnWrites`, with the write's time in every write answer; PR #1971; a client
+registration per computer, so two computers sharing one token don't hear each other).
+The feed needs odin-core v0.1.963 or newer for PR #1973 too (#1909): a server
 without it can keep an answer from before a write and hide that write for up to 2 h. Connecting
 needs the drive answer's `created` (when the drive was made: a drive deleted and made again is
 told apart by it), from odin-core v0.1.973 (PR #2042, #2038): a server without it can't be connected to.
@@ -31,24 +31,27 @@ and an owner console that posts its consent to the route the sign-in started on 
 an older console fails the sign-in at the consent page (**[verified]** live; logins made before
 work on). A released v0.1.996 most likely has that console (inferred: the release builds it from
 odin-js main); one built by hand can lag, as the dev server's did. A deleted file's
-read says so itself (`fileDeleted`) from odin-core PR #2141 (merged as aa560aea9, after v0.1.991): a
+read says so itself (`fileDeleted`) from odin-core v0.1.992 (PR #2141): a
 server without it costs one header read to learn the same. When a node was written or removed
 is read from the header's `versionUpdated` (a share change moves `updated`, not it) from odin-core
-PR #2143 (merged as 5e4cd493f, not released yet; filesync #385): a server without it tells no
+v0.1.993 (PR #2143; filesync #385): a server without it tells no
 such time, so nothing there is purged, and a removed folder takes along all that is live below
 it, what was written after its removal too (**[verified]** `along::by_removal`): don't release
 the client to an identity before its server has it. What another identity shares is heard
 on a socket to their server, which needs odin-core v0.1.995 or newer there (PR #2132;
 **[verified]** live): a server without it subscribes a token once an hour only, and the
 share is read every 5 min meanwhile. That the app lacks the permission to read (or change) what
-others share is told by the server's `missingPermissionKey`, which needs odin-core with
-PR #2164 (on main at b79aefa99, not released yet): a server without it answers a 403 without a
+others share is told by the server's `missingPermissionKey`, which needs odin-core v0.1.997
+or newer (PR #2164): a server without it answers a 403 without a
 code, which this client takes for the sharer's refusal (wrong words, nothing lost): don't
 release the client to an identity before its server has it. Layer 6 has started with filters (`hbsync-local/src/filter.rs`,
 sync semantics §10): built-in junk, and per-device ignore rules in `.hbsync/ignore` (gitignore
 syntax, picked up a second after an edit, within a minute without a watcher); an ignored item
 is kept on its device only.
-Finder tags and colours sync too (sync semantics §11: macOS, KDE on Linux; Windows keeps them). The
+Finder tags and colours sync too (sync semantics §11: macOS, KDE on Linux; Windows keeps them).
+What other identities share with the account syncs into the folder of shares (`Shared/<sharer>`,
+sync semantics §13): read-only, or both ways where it is shared for editing and the app may
+send to other identities. The
 product runs as a per-user daemon (`hbsyncd`) shown and controlled by the tray app
 (`hbsync-tray`, program `homebase-filesync`: status, recently synced, Recently deleted, pause, logging in through the browser) and by `hbsync`
 (`docs/spec/daemon.md`): `cargo run -p hbsync --bin hbsync -- setup <identity>`,

@@ -504,7 +504,7 @@ there is gone for good only once it is not there again a minute on (sync semanti
 (`hbsync-dev` live test `a_missing_file_is_not_found`).
 
 **A deleted file's payload or thumbnail** (odin-core PR #2141, merged 2026-11-14 as aa560aea9,
-after v0.1.991; **[verified]** there: `DriveStorageServiceBase.AssertNotDeletedForPayloads`,
+in v0.1.992; **[verified]** there: `DriveStorageServiceBase.AssertNotDeletedForPayloads`,
 `docs/file-access.md`) is a 404 with `errorCode: fileDeleted` (4181): on the owner and app
 routes by file id and by global transit id (tested on the owner's V2 routes; the V1, app and
 guest routes go through the same lookup), from the sharer's server with a member's peer token,
@@ -541,7 +541,7 @@ the key, and a tombstone's header says the same; a server without the PR answers
   unless the subscription asks for the minimal shape (below), which this client does. Reaction
   updates also send `fileModified`. A frame whose `data` isn't what the client expects still
   counts by its `notificationType`: a file event then reads the feed.
-- `resultShape: "minimal"` in the subscription (odin-core #1970, not released yet;
+- `resultShape: "minimal"` in the subscription (odin-core #1970, in v0.1.963;
   **[verified]** `EstablishConnectionOptions`, `ClientDriveNotification.For` at 9087c252c, and
   live at 5cbd1d363): every drive event, the subscriber's own writes included, carries
   `targetDrive` and whichever of `fileRef` (the file now) and `previousFileRef` (as it was, on
@@ -839,11 +839,11 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   **[verified]** `FileSystemUpdateWriterBase`), the ACL `connected`, and `versionTag` the
   version of THEIR file that is changed. The deferred payload hash works here as on an own
   upload. Answer: `{globalTransitId, newVersionTag, recipientStatus: {owner: "enqueued"}}`
-  (a send that couldn't be queued answers 200 too, with `enqueuedFailed`, and leaves its
-  staged copy behind, odin-core #2158: the client waits for no word then, and asks again in a
-  minute, the whole share's wait, `RemoteError::Waiting`: its own server's outbox is in
-  trouble; the copy left staged then answers `existingFileWithUniqueId` to the next send of
-  the node, read as on its way, until it is gone):
+  (a send that couldn't be queued answers 200 too, with `enqueuedFailed`: the client waits
+  for no word then, and asks again in a minute, the whole share's wait,
+  `RemoteError::Waiting`: its own server's outbox is in trouble. A server before odin-core
+  v0.1.997 left its staged copy behind then, which answered `existingFileWithUniqueId` to
+  every later send of the node, read as on its way; fixed by PR #2163, #2158):
   `newVersionTag` is the version their file will have, known before it lands
   (**[verified]** live). A header alone (a rename, a move, `archivalStatus` 2 for their
   Recently deleted and 0 back) keeps the bytes. There is no batch for a member: several
