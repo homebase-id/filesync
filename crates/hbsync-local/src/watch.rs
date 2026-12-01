@@ -23,7 +23,7 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::filter::Filter;
 use crate::journal::{CatchUp, catch_up, relpath_prefix};
-use crate::scan::{ScanOptions, ScanReport, Settle, rescan, rescan_entries, scan};
+use crate::scan::{ScanOptions, ScanReport, Settle, rescan, rescan_dirs, rescan_entries, scan};
 
 /// A coalesced set of changes from the watcher.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -675,6 +675,8 @@ pub struct LocalObserver {
     more: bool,
     /// When to look into new folders once more, and which (see [`RECHECK`]).
     recheck: Option<(Instant, Vec<RelPath>)>,
+    /// Folders to look at once nothing is queued ([`LocalObserver::look_at`]).
+    asked: Vec<RelPath>,
     /// Large files left unhashed while they are written ([`Settle`]), each
     /// looked at again once it may have been quiet long enough.
     young: BTreeMap<RelPath, Waiting>,
@@ -772,6 +774,7 @@ impl LocalObserver {
             settling: None,
             more: false,
             recheck: None,
+            asked: Vec::new(),
             young: BTreeMap::new(),
             moved: Vec::new(),
         }
@@ -819,23 +822,9 @@ impl LocalObserver {
             w.told.rung.store(false, Ordering::SeqCst);
         }
         self.more = false;
-        // What is queued is taken before the observer's own look below: that look finds a
-        // folder moved since gone from its place, and only the events say where it is now
-        // (sync semantics §3). Taken first, its rows are where it is by the look.
+        // Files being written, due for another look (none without a watcher, but those a
+        // watcher that stopped left).
         let now = Instant::now();
-        let look_due = self.recheck.as_ref().is_some_and(|(at, _)| now >= *at)
-            || self.young.values().any(|w| now >= w.at);
-        let queued = match look_due && self.watcher.is_some() {
-            true => self.batch(db, Duration::ZERO, debounce)?,
-            false => None,
-        };
-        // New folders and files being written, due for another look (none without a watcher,
-        // but those a watcher that stopped left).
-        let dirs = self
-            .recheck
-            .take_if(|(at, _)| now >= *at)
-            .map(|(_, dirs)| dirs)
-            .unwrap_or_default();
         let due = self.young.iter().filter(|(_, w)| now >= w.at);
         // Those left for long are read now, whether quiet or not (the rest at the next poll).
         let forced: Vec<RelPath> = due
@@ -858,8 +847,8 @@ impl LocalObserver {
                 (forced, &anyway)
             }
         };
-        if !dirs.is_empty() || !files.is_empty() {
-            let report = rescan_entries(db, &self.root, &dirs, &files, opts)?;
+        if !files.is_empty() {
+            let report = rescan_entries(db, &self.root, &[], &files, opts)?;
             self.note_new_folders(&report);
             self.note_young(&report, &files);
             if forcing {
@@ -871,21 +860,51 @@ impl LocalObserver {
                 }
             }
             if report.added + report.removed + report.modified + report.moved > 0 {
-                // The queue wasn't looked at since: poll again at once.
+                // The queue wasn't looked at: poll again at once.
                 self.more = true;
-                return Ok(Some(match queued {
-                    Some(mut batch) => {
-                        batch.add(report);
-                        batch
-                    }
-                    None => report,
-                }));
+                return Ok(Some(report));
             }
         }
-        if queued.is_some() {
-            return Ok(queued);
+        // Folders to look at once more (new ones, and those asked of: `look_at`), only
+        // where nothing is queued: the look finds a folder moved since gone from its place,
+        // and only the watcher's events say where it is now (sync semantics §3). What is
+        // queued is taken first, and the folders wait for the next poll.
+        let recheck = |r: &Option<(Instant, Vec<RelPath>)>| r.as_ref().is_some_and(|r| now >= r.0);
+        if !self.asked.is_empty() || recheck(&self.recheck) {
+            if self.watcher.is_some()
+                && let Some(report) = self.batch(db, Duration::ZERO, debounce)?
+            {
+                self.more = true;
+                return Ok(Some(report));
+            }
+            let mut dirs = std::mem::take(&mut self.asked);
+            if recheck(&self.recheck) {
+                dirs.extend(self.recheck.take().map(|r| r.1).unwrap_or_default());
+            }
+            let report = match rescan_dirs(db, &self.root, &dirs, &self.opts) {
+                Ok(report) => report,
+                Err(e) => {
+                    // Looked at at the next poll.
+                    self.asked = dirs;
+                    return Err(e);
+                }
+            };
+            self.note_new_folders(&report);
+            self.note_young(&report, &[]);
+            if report.added + report.removed + report.modified + report.moved > 0 {
+                // The queue wasn't looked at since: poll again at once.
+                self.more = true;
+                return Ok(Some(report));
+            }
         }
         self.batch(db, timeout, debounce)
+    }
+
+    /// Folders to look at at the next poll that finds nothing queued: those a look of the
+    /// engine's left as they were, something gone from them that it couldn't place
+    /// ([`crate::look_again`]). With what the watcher told taken, what is gone is gone.
+    pub fn look_at(&mut self, dirs: impl IntoIterator<Item = RelPath>) {
+        self.asked.extend(dirs);
     }
 
     /// [`LocalObserver::poll`]'s wait for the watcher's next batch, recorded.
@@ -996,10 +1015,11 @@ impl LocalObserver {
     /// Looks into the new folders of `report` once more after [`RECHECK`].
     fn note_new_folders(&mut self, report: &ScanReport) {
         if !report.new_folders.is_empty() {
-            self.recheck
-                .get_or_insert_with(|| (Instant::now() + RECHECK, Vec::new()))
-                .1
-                .extend(report.new_folders.iter().cloned());
+            // (Those that wait already wait with these: none is looked into sooner.)
+            let at = Instant::now() + RECHECK;
+            let (due, dirs) = self.recheck.get_or_insert_with(|| (at, Vec::new()));
+            *due = at;
+            dirs.extend(report.new_folders.iter().cloned());
         }
     }
 
@@ -1083,7 +1103,7 @@ impl LocalObserver {
             self.recheck.as_ref().map(|(at, _)| *at),
             self.young.values().map(|w| w.at).min(),
             self.settling.as_ref().map(|(_, at, _)| *at),
-            (self.more || journal_due).then(Instant::now),
+            (self.more || journal_due || !self.asked.is_empty()).then(Instant::now),
         ]
         .into_iter()
         .flatten()
@@ -1709,6 +1729,55 @@ mod tests {
         }
         assert_eq!(node_at(&mut db, "q/new")?, Some(folder));
         assert_eq!(node_at(&mut db, "q/new/f.txt")?, Some(file));
+        Ok(())
+    }
+
+    /// Folders asked of ([`LocalObserver::look_at`]) are looked at once nothing is queued: a
+    /// file gone from one with no event is gone then. With a move's events queued, those are
+    /// taken first, and the folder moved out of one stays the folder it was.
+    #[test]
+    fn folders_asked_of_are_looked_at_after_the_queue() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        fs::create_dir_all(root.join("d/sub"))?;
+        fs::create_dir_all(root.join("x"))?;
+        fs::create_dir(root.join("q"))?;
+        fs::write(root.join("d/sub/f.txt"), "f")?;
+        fs::write(root.join("x/lost.txt"), "lost")?;
+        let opts = ScanOptions::for_root(&root, hbsync_fileio::HashAlgorithm::Blake3);
+        let mut db = StateDb::open_in_memory()?;
+        let mut observer = LocalObserver::start(&root, opts);
+        observer.catch_up(&mut db)?;
+        // Only the events this test sends arrive.
+        let (tx, rx) = channel();
+        observer.watcher.as_mut().ok_or("no watcher")?.rx = rx;
+        let node_at = |db: &mut StateDb, path: &str| -> Result<_, StateError> {
+            Ok(db.read(|s| s.get_local(&rp(path)))?.map(|row| row.node))
+        };
+        let folder = node_at(&mut db, "d/sub")?.ok_or("no row")?;
+        let file = node_at(&mut db, "d/sub/f.txt")?.ok_or("no row")?;
+
+        // A delete whose event never comes, and a move whose events are queued.
+        fs::remove_file(root.join("x/lost.txt"))?;
+        fs::rename(root.join("d/sub"), root.join("q/sub"))?;
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        let renamed = Event::new(renamed)
+            .add_path(root.join("d/sub"))
+            .add_path(root.join("q/sub"));
+        tx.send(Ok(renamed))?;
+        observer.look_at([rp("d"), rp("x")]);
+        assert!(observer.deadline().is_some_and(|at| at <= Instant::now()));
+        let quick = Debounce {
+            quiet: Duration::from_millis(10),
+            max_delay: Duration::from_secs(1),
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        while node_at(&mut db, "x/lost.txt")?.is_some() {
+            assert!(Instant::now() < until, "x/lost.txt was never found gone");
+            observer.poll(&mut db, Duration::from_millis(100), quick)?;
+        }
+        assert_eq!(node_at(&mut db, "q/sub")?, Some(folder));
+        assert_eq!(node_at(&mut db, "q/sub/f.txt")?, Some(file));
         Ok(())
     }
 

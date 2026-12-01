@@ -265,7 +265,7 @@ fn a_look_again_takes_nothing_as_gone() -> R {
     // The folder moved elsewhere, and an edit beside it: none of the look is taken, asked of
     // the folder that is gone, of the one it was in or of the one it is in now.
     fs::rename(root.join("d/sub"), root.join("e/sub"))?;
-    f.write("d/z.txt", b"z edited")?;
+    f.write("d/z.txt", b"z, edited again")?;
     for dirs in [[p("d/sub")], [p("d")], [p("e")]] {
         assert!(hbsync_local::look_again(&mut f.db, &root, &dirs, &f.opts)?.is_none());
     }

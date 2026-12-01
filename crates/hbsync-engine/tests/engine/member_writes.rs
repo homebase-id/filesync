@@ -368,9 +368,8 @@ fn a_folder_a_member_moves_while_its_sync_works_in_it_is_moved_there() -> R {
     })?;
     b.sync()?;
     assert_eq!(b.tree_text(""), a.tree_text(""));
-    moved_while_its_sync_works_in_it(&mut a, &mut b, &then, |a| {
-        share_to_edit(a, &server, "new.txt")
-    })?;
+    let shared = |a: &Client| share_to_edit(a, &server, "new.txt");
+    moved_while_its_sync_works_in_it(&mut a, &mut b, &then, shared, walked_twice)?;
     nothing_moved_out(&out)
 }
 

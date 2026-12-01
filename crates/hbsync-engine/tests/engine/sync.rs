@@ -1097,5 +1097,46 @@ fn a_folder_moved_while_its_sync_works_in_it_stays_the_folder() -> R {
         cfg.after_plan = Some(hook.clone());
     })?;
     b.sync()?;
-    moved_while_its_sync_works_in_it(&mut a, &mut b, &then, |_| Ok(()))
+    moved_while_its_sync_works_in_it(&mut a, &mut b, &then, |_| Ok(()), walked_twice)
+}
+
+/// As the daemon syncs, with a watcher and no walk: the look after the run leaves the
+/// folder's rows and asks the observer, whose events move them before it looks.
+#[test]
+fn a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher() -> R {
+    use std::time::Duration;
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a_folder_to_move(&mut a)?;
+    let (hook, then) = once_after_plan();
+    let mut b = Client::with_config(&server, "b", move |cfg| {
+        cfg.after_plan = Some(hook.clone());
+    })?;
+    b.sync()?;
+    let opts = b.engine.scan_options().clone();
+    let mut observer = hbsync_local::LocalObserver::start(&b.root, opts);
+    if !observer.has_watcher() {
+        return Ok(());
+    }
+    b.engine.start_up(&mut observer, "2026-10-08")?;
+    moved_while_its_sync_works_in_it(
+        &mut a,
+        &mut b,
+        &then,
+        |_| Ok(()),
+        |b| {
+            let first = b.engine.sync("2026-10-08", true)?;
+            let mut quiet = 0;
+            while quiet < 15 {
+                match b
+                    .engine
+                    .observe(&mut observer, Duration::from_millis(100))?
+                {
+                    Some(_) => quiet = 0,
+                    None => quiet += 1,
+                }
+            }
+            Ok(vec![first, b.engine.sync("2026-10-08", true)?])
+        },
+    )
 }

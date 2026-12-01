@@ -51,16 +51,27 @@ fn a_folder_to_move(a: &mut Client) -> R {
     Ok(())
 }
 
+/// Two syncs as the tests sync: each walks the folder first.
+fn walked_twice(
+    b: &mut Client,
+) -> Result<Vec<hbsync_engine::SyncReport>, Box<dyn std::error::Error>> {
+    Ok(vec![b.sync()?, b.sync()?])
+}
+
 /// `a` changes `d/sub` (an edit, a new file; `shared` once that is on the drive), and `b`,
 /// whose `after_plan` hook is `then`'s, moves the folder to `e/sub` between its plan of that
-/// and the run: the operations find the folder gone from its place and are left, and once
-/// the move is seen it goes up as a move, what `a` changed landing where the folder is.
-/// Nothing in it is sent again or removed, and nothing comes back at its old place.
+/// and the run, as `syncs` syncs it: the operations find the folder gone from its place and
+/// are left, and once the move is seen it goes up as a move, what `a` changed landing where
+/// the folder is. Nothing in it is sent again or removed, and nothing comes back at its old
+/// place.
 fn moved_while_its_sync_works_in_it(
     a: &mut Client,
     b: &mut Client,
     then: &Then,
     shared: impl FnOnce(&Client) -> R,
+    syncs: impl FnOnce(
+        &mut Client,
+    ) -> Result<Vec<hbsync_engine::SyncReport>, Box<dyn std::error::Error>>,
 ) -> R {
     a.write("d/sub/in/new.txt", "new")?;
     a.write("d/sub/g0.txt", "g0 edited")?;
@@ -70,7 +81,7 @@ fn moved_while_its_sync_works_in_it(
     *then.lock().map_err(|_| "poisoned")? = Some(Box::new(move || {
         fs::rename(root.join("d/sub"), root.join("e/sub")).unwrap_or_else(|e| panic!("{e}"));
     }));
-    let reports = [b.sync()?, b.sync()?];
+    let reports = syncs(b)?;
     assert!(
         then.lock().map_err(|_| "poisoned")?.is_none(),
         "the folder wasn't moved"

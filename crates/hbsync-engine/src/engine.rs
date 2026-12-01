@@ -266,6 +266,9 @@ pub struct Engine {
     /// Nodes whose placement records the current sync pass rescanned for: each once (a file
     /// that can't be hashed yet isn't read again every round).
     rescanned: std::collections::HashSet<NodeId>,
+    /// The folders a look after a run left as they were ([`look_again`]), for the
+    /// observer's next look ([`Engine::observe`]).
+    left: std::collections::BTreeSet<hbsync_platform::RelPath>,
     /// The files here not hashed yet that something waits for, read again and told
     /// ([`SyncReport::waiting`]).
     waited: Waited,
@@ -372,6 +375,7 @@ impl Engine {
             held: HeldDeletes::new(),
             progress: Arc::default(),
             rescanned: Default::default(),
+            left: Default::default(),
             refusals: FolderRefusals::default(),
             on_their_way: crate::exec::OnTheirWay::default(),
             editable: None,
@@ -522,6 +526,11 @@ impl Engine {
         observer: &mut LocalObserver,
         timeout: Duration,
     ) -> Result<Option<ScanReport>, StateError> {
+        // With a watcher's word of what happened; without one, the caller's walk sees it.
+        let left = std::mem::take(&mut self.left);
+        if observer.has_watcher() {
+            observer.look_at(left);
+        }
         observer.poll(&mut self.db, timeout, Debounce::default())
     }
 
@@ -1488,13 +1497,11 @@ impl Engine {
             .write(|s| s.folder().add_synced(&synced, activity::KEEP))?;
         report.synced.extend(synced);
         if !exec.rescan.is_empty() {
-            // (Not one end of a move: the observer's pass sees both.)
-            look_again(
-                &mut self.db,
-                &self.cfg.folder.root,
-                &exec.rescan,
-                &self.scan_opts,
-            )?;
+            // (Not one end of a move: the observer's pass sees both, and is asked.)
+            let root = &self.cfg.folder.root;
+            if look_again(&mut self.db, root, &exec.rescan, &self.scan_opts)?.is_none() {
+                self.left.extend(exec.rescan.iter().cloned());
+            }
         }
         match exec.stopped {
             None => {}

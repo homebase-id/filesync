@@ -127,23 +127,6 @@ pub struct ScanReport {
     pub new_folders: Vec<RelPath>,
 }
 
-impl ScanReport {
-    /// Takes in what another look found and did.
-    pub fn add(&mut self, other: ScanReport) {
-        self.added += other.added;
-        self.removed += other.removed;
-        self.modified += other.modified;
-        self.moved += other.moved;
-        self.hashed += other.hashed;
-        self.dirty += other.dirty;
-        self.unhashed.extend(other.unhashed);
-        self.young.extend(other.young);
-        self.unreadable.extend(other.unreadable);
-        self.skipped.extend(other.skipped);
-        self.new_folders.extend(other.new_folders);
-    }
-}
-
 /// A file a scan left unhashed while it is written ([`ScanReport::young`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Young {
@@ -188,9 +171,10 @@ pub fn rescan_dirs(
 
 /// [`rescan_dirs`] for one who has no word of what happened in `dirs` (the engine, after an
 /// operation found an item not as recorded): what the folders show is taken, but where one
-/// end of a move may be among it (a row gone that this look doesn't find, or something new
+/// end of a move may be among it (a row gone that this look doesn't find, or something there
 /// that a row elsewhere holds) nothing of the look is (`None`): the observer's pass, which
-/// sees both ends, tells where it went (sync semantics §3).
+/// sees both ends, tells where it went, and looks at `dirs` then
+/// ([`crate::LocalObserver::look_at`]; sync semantics §3).
 pub fn look_again(
     db: &mut StateDb,
     root: &Path,
@@ -205,10 +189,14 @@ pub fn look_again(
         let gone: HashSet<FileId> = (diff.removed.iter())
             .map(|r| r.fingerprint.file_id)
             .collect();
+        // (Also a file moved onto a name the folders had: its row there has another id.)
+        let switched = (diff.changed.iter())
+            .filter(|(row, meta)| row.fingerprint.file_id != meta.file_id)
+            .map(|(_, meta)| meta.file_id);
         let new = diff.added.iter().map(|(_, meta)| meta.file_id);
         let held = db.read(|s| {
-            for id in new.filter(|id| !gone.contains(id)) {
-                if !s.local_by_file_id(&id)?.is_empty() {
+            for id in new.chain(switched).filter(|id| !gone.contains(id)) {
+                if s.holds_file_id(&id)? {
                     return Ok(true);
                 }
             }
