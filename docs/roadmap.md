@@ -211,6 +211,9 @@ chat-kmp test against; hash golden vectors from odin-core #1895),
 - Role folders (2026-10-14, sync semantics §12): Documents, Pictures, Music, Videos and
   Downloads where they are, one state DB per account
 - Recently deleted for 30 days, restore, held deletions to review
+- Shared folders (2026-11, sync semantics §13): what other identities share syncs into the
+  folder of shares (`Shared/<sharer>`), read-only, or both ways where it is shared for editing;
+  what a computer adds to a folder the account shares is shared with it
 - The tray (2026-10-11 on): status and progress, recently synced, problems, timed pause,
   logging in, held deletes, Recently deleted, Set up this computer, notifications, the folder's
   icon and shortcut

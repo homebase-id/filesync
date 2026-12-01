@@ -226,9 +226,9 @@ struct Queued {
 
 impl Queued {
     /// The send to `owner` of the file with `global_transit_id`, where their server queued
-    /// it. One it didn't queue has no word to wait for: asked again later, said so. (It
-    /// leaves its staged copy behind all the same, odin-core #2158: the next send of the
-    /// node then answers that one is on its way, until that is mended.)
+    /// it. One it didn't queue has no word to wait for: asked again later, said so. (A
+    /// server before odin-core v0.1.997 left its staged copy behind all the same, #2158: the
+    /// next send of the node then answered that one was on its way, for good.)
     fn sent(self, owner: &str, global_transit_id: Uuid) -> Result<Sent> {
         let status = self
             .recipient_status

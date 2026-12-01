@@ -61,6 +61,7 @@ menu (or run `hbsync start`), also after you log in again. Your other computers 
 | `hbsync deleted` | what's in Recently deleted |
 | `hbsync restore <path>` | bring an item back from Recently deleted, on every computer |
 | `hbsync empty-deleted [<path>]` | delete Recently deleted (or one item) for good |
+| `hbsync shared-folder` | where the folders others share with you are synced |
 | `hbsync add documents` (`pictures`, …, `desktop`), `remove …` | sync one of your own folders too, or stop (your Desktop gets a folder of its own, shown on your other computers) |
 | `hbsync start`, `stop` | start or stop syncing (the daemon) |
 | `hbsync log` | where the logs are |
@@ -81,6 +82,13 @@ Good to know:
   status` and the tray's menu show how far it got. `hbsync stop` and quitting with *Stop
   syncing too* stop it after the batch in hand (250 files), waiting 15 s at most: the rest stays
   in Recently deleted for the next time.
+- **Folders others share with you** sync into `Shared` in your Homebase folder, one folder
+  for each identity that shares with you. Shared for editing, a folder syncs both ways: what
+  you change there reaches its owner and everyone else it is shared with. Shared for reading,
+  its files are read-only on your computer, and what you change or add there anyway is moved
+  out to the top of your Homebase folder, where it is yours (the tray's Problems says where it
+  went), and the owner's version comes back. What you put into a folder you share is shared
+  with it.
 - **Commands that ask** (`empty-deleted`, `confirm-deletes`, `put-back`) need `--yes` where
   nobody can answer, such as in a script.
 - **Leave things out** on one computer with gitignore-style rules in `.hbsync/ignore` in the
