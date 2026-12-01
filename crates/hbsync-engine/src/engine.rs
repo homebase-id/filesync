@@ -1498,10 +1498,16 @@ impl Engine {
             .write(|s| s.folder().add_synced(&synced, activity::KEEP))?;
         report.synced.extend(synced);
         if !exec.rescan.is_empty() {
-            // (Not one end of a move: the observer's pass sees both, and is asked.)
+            // (Not one end of a move: the observer's pass sees both, and is asked. Those
+            // left for it already aren't read again meanwhile.)
             let root = &self.cfg.folder.root;
-            if look_again(&mut self.db, root, &exec.rescan, &self.scan_opts)?.is_none() {
-                self.left.extend(exec.rescan.iter().cloned());
+            let dirs: Vec<_> = (exec.rescan.iter())
+                .filter(|d| !self.left.contains(*d))
+                .cloned()
+                .collect();
+            if !dirs.is_empty() && look_again(&mut self.db, root, &dirs, &self.scan_opts)?.is_none()
+            {
+                self.left.extend(dirs);
             }
         }
         match exec.stopped {

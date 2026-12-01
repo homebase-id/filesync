@@ -808,6 +808,7 @@ impl LocalObserver {
     /// Waits up to `timeout` for live changes and records them. `None` if nothing happened
     /// (or there is no watcher; then [`LocalObserver::catch_up`] should run periodically).
     /// With a zero `timeout` it only takes what is queued, and costs nothing when nothing is.
+    /// It doesn't wait either where folders are due for another look.
     pub fn poll(
         &mut self,
         db: &mut StateDb,
@@ -819,14 +820,9 @@ impl LocalObserver {
             w.told.rung.store(false, Ordering::SeqCst);
         }
         self.more = false;
-        // New folders and files being written, due for another look (none without a watcher,
-        // but those a watcher that stopped left).
+        // Files being written, due for another look (none without a watcher, but those a
+        // watcher that stopped left).
         let now = Instant::now();
-        let again = self
-            .recheck
-            .take_if(|(at, _)| now >= *at)
-            .map(|(_, dirs)| dirs)
-            .unwrap_or_default();
         let due = self.young.iter().filter(|(_, w)| now >= w.at);
         // Those left for long are read now, whether quiet or not (the rest at the next poll).
         let forced: Vec<RelPath> = due
@@ -867,16 +863,22 @@ impl LocalObserver {
                 return Ok(Some(report));
             }
         }
-        // The folders are looked at with what the watcher has queued, in one pass: by
-        // themselves they show a folder moved since as gone from its place, and only the
-        // events say where it is now (sync semantics §3). Alone where nothing is queued.
+        // Folders due for another look (new ones, those asked of: `look_at`) are looked at
+        // with what the watcher has queued, in one pass: by themselves they show a folder
+        // moved since as gone from its place, and only the events say where it is now (sync
+        // semantics §3). Alone where nothing is queued, and then without the wait.
+        let again = self
+            .recheck
+            .take_if(|(at, _)| now >= *at)
+            .map(|(_, dirs)| dirs)
+            .unwrap_or_default();
         let Some(watcher) = &self.watcher else {
-            if !again.is_empty() {
-                return self.look_into(db, &again);
-            }
             // (Walked now and then by the caller: no events name a moved folder's old path.)
             db.take_moved();
             self.moved.clear();
+            if !again.is_empty() {
+                return self.look_into(db, &again);
+            }
             std::thread::sleep(timeout);
             return Ok(None);
         };
@@ -981,19 +983,25 @@ impl LocalObserver {
 
     /// Looks into the new folders of `report` once more after [`RECHECK`].
     fn note_new_folders(&mut self, report: &ScanReport) {
-        self.look_at(report.new_folders.iter().cloned());
-    }
-
-    /// Looks into `dirs` once more after [`RECHECK`], with what the watcher tells by then:
-    /// new folders, and those a look of the engine's left as they were, something gone from
-    /// them that it couldn't place ([`crate::look_again`]).
-    pub fn look_at(&mut self, dirs: impl IntoIterator<Item = RelPath>) {
-        let mut dirs = dirs.into_iter().peekable();
-        if dirs.peek().is_some() {
+        if !report.new_folders.is_empty() {
             self.recheck
                 .get_or_insert_with(|| (Instant::now() + RECHECK, Vec::new()))
                 .1
-                .extend(dirs);
+                .extend(report.new_folders.iter().cloned());
+        }
+    }
+
+    /// Looks into `dirs` once more [`RECHECK`] from now, with what the watcher tells by
+    /// then: the folders a look of the engine's left as they were, something gone from them
+    /// that it couldn't place ([`crate::look_again`]).
+    pub fn look_at(&mut self, dirs: impl IntoIterator<Item = RelPath>) {
+        let mut dirs = dirs.into_iter().peekable();
+        if dirs.peek().is_some() {
+            // (From now: the folders that wait already wait with these.)
+            let at = Instant::now() + RECHECK;
+            let (due, again) = self.recheck.get_or_insert_with(|| (at, Vec::new()));
+            *due = at;
+            again.extend(dirs);
         }
     }
 
