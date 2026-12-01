@@ -1126,6 +1126,10 @@ fn a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher() -> R {
         |_| Ok(()),
         |b| {
             let first = b.engine.sync("2026-10-08", true)?;
+            // The folders the look left go to the observer, which looks once more (where
+            // no event came for what is gone, nothing else would).
+            b.engine.observe(&mut observer, Duration::ZERO)?;
+            assert!(observer.deadline().is_some(), "not handed on");
             let mut quiet = 0;
             while quiet < 15 {
                 match b

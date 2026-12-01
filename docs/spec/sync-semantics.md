@@ -178,10 +178,10 @@ that something is gone while the watcher may still have the other end queued:
   path and the look doesn't find it. None of that look is taken then
   (`hbsync_local::look_again`), and the folders are the observer's to look at
   (`LocalObserver::look_at`). Without a watcher they are left to the next walk.
-- The observer looks at folders once more (new ones after a moment, and those the engine
-  asks of) only in a poll that found nothing queued: what the watcher told is taken first,
-  so the rows are where the events put them by the look, and what is still gone then (its
-  event lost) is gone. (An event that comes between the two is the gap left.)
+- The observer looks at folders once more a moment later (new ones, and those the engine
+  asks of) together with what the watcher has queued by then, in one pass; by themselves
+  only where nothing is queued, and what is still gone then (its event lost) is gone. (An
+  event that comes later than that moment is the gap left.)
 
 Told as gone at its old place, a folder moved while a sync worked in it was a new folder
 where it was found next: all in it removed on the drive and sent again, and what another

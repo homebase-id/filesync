@@ -526,7 +526,8 @@ impl Engine {
         observer: &mut LocalObserver,
         timeout: Duration,
     ) -> Result<Option<ScanReport>, StateError> {
-        // With a watcher's word of what happened; without one, the caller's walk sees it.
+        // Looked at with the watcher's word of what happened; without one, the caller's
+        // walk sees it.
         let left = std::mem::take(&mut self.left);
         if observer.has_watcher() {
             observer.look_at(left);
