@@ -241,6 +241,45 @@ fn an_item_aside_keeps_its_rows() -> R {
     Ok(())
 }
 
+/// A look again (the engine's, after an operation found an item not as recorded) takes what
+/// its folders show: an edit, a new file, a rename within them. But nothing where a row of
+/// theirs is gone and it doesn't find it: the rows stay, and the pass that sees where the
+/// folder went takes it as the node it was, with what is in it.
+#[test]
+fn a_look_again_takes_nothing_as_gone() -> R {
+    let mut f = Fixture::new()?;
+    f.write("d/sub/b.txt", b"b")?;
+    f.write("d/a.txt", b"a")?;
+    f.write("e/k.txt", b"k")?;
+    f.scan()?;
+    let (sub, b, a) = (f.node("d/sub")?, f.node("d/sub/b.txt")?, f.node("d/a.txt")?);
+    let root = f.root().to_path_buf();
+    f.write("d/a.txt", b"a edited")?;
+    f.write("d/new.txt", b"n")?;
+    let report = hbsync_local::look_again(&mut f.db, &root, &[p("d")], &f.opts)?.ok_or("left")?;
+    assert_eq!((report.modified, report.added), (1, 1), "{report:?}");
+    fs::rename(root.join("d/a.txt"), root.join("d/z.txt"))?;
+    let report = hbsync_local::look_again(&mut f.db, &root, &[p("d")], &f.opts)?.ok_or("left")?;
+    assert_eq!((report.moved, f.node("d/z.txt")?), (1, a), "{report:?}");
+
+    // The folder moved elsewhere, and an edit beside it: none of the look is taken, asked of
+    // the folder that is gone or of the one it was in.
+    fs::rename(root.join("d/sub"), root.join("e/sub"))?;
+    f.write("d/z.txt", b"z, edited again")?;
+    for dirs in [[p("d/sub")], [p("d")]] {
+        assert!(hbsync_local::look_again(&mut f.db, &root, &dirs, &f.opts)?.is_none());
+    }
+    assert_eq!((f.node("d/sub")?, f.node("d/sub/b.txt")?), (sub, b));
+    let (report, _) = f.scan()?;
+    assert_eq!(
+        (report.moved, report.removed, report.modified),
+        (1, 0, 1),
+        "{report:?}"
+    );
+    assert_eq!((f.node("e/sub")?, f.node("e/sub/b.txt")?), (sub, b));
+    Ok(())
+}
+
 /// A rescan of a folder below one that is aside (a journal's events from before a crash) keeps
 /// its rows too: the aside folder's row, in the DB, says they are its.
 #[test]

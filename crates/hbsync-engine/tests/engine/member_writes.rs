@@ -348,6 +348,31 @@ fn a_members_conflict_copy_and_move_reach_the_sharer() -> R {
     Ok(())
 }
 
+/// A folder a member moves, between two folders shared for editing, while its sync works in
+/// it reaches the sharer as a move ([`moved_while_its_sync_works_in_it`]): taken as deleted
+/// here, its delete was undone (the sharer had changed a file in it), and both sides had all
+/// of it twice.
+#[test]
+fn a_folder_a_member_moves_while_its_sync_works_in_it_is_moved_there() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a_folder_to_move(&mut a)?;
+    for name in [
+        "d", "e", "sub", "in", "f0.txt", "g0.txt", "g1.txt", "keep.txt",
+    ] {
+        share_to_edit(&a, &server, name)?;
+    }
+    let (hook, then) = once_after_plan();
+    let (mut b, out) = writing_member_with(&server, "b", move |cfg| {
+        cfg.after_plan = Some(hook.clone());
+    })?;
+    b.sync()?;
+    assert_eq!(b.tree_text(""), a.tree_text(""));
+    let shared = |a: &Client| share_to_edit(a, &server, "new.txt");
+    moved_while_its_sync_works_in_it(&mut a, &mut b, &then, shared, walked_twice)?;
+    nothing_moved_out(&out)
+}
+
 /// The names of what the sharer's drive has in Recently deleted.
 fn removed_names(server: &Server) -> Vec<String> {
     let server = server.lock().expect("server");

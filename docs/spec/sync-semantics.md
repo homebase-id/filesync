@@ -169,6 +169,36 @@ in this order, and the first rule that matches wins:
 
 Folders match by rules 1 and 2 only.
 
+**One pass sees both ends of a move.** A move is told only where the pass that finds an item
+gone from its path also finds it where it is now: a walk, or a watcher's events (they name
+both ends of a rename). A look at folders by themselves has only one end, so it doesn't say
+that something is gone while the watcher may still have the other end queued:
+- The engine's look at the folders an operation found not as recorded (§8a) takes what those
+  folders show (an edit, a new item, a move within them), unless a row's item isn't at its
+  path and the look doesn't find it. None of that look is taken then
+  (`hbsync_local::look_again`), and the folders are the observer's to look at
+  (`LocalObserver::look_at`). Without a watcher they are left to the next walk.
+- The observer looks at folders once more a moment later (new ones, and those the engine
+  asks of) together with what the watcher has queued by then, in one pass; by themselves
+  only where nothing is queued, and what is still gone then (its event lost) is gone. (An
+  event that comes later than that moment is the gap left.)
+
+Told as gone at its old place, a folder moved while a sync worked in it was a new folder
+where it was found next: all in it removed on the drive and sent again, and what another
+device had changed in it back at the old place; in what another identity shares for editing,
+where such a delete is undone (§13), all of it on both sides twice.
+
+Other looks can still tell one end of a move alone (filesync #546): the looks crash recovery
+takes (§8a; recovery judges by the rows), the reads of files a plan waits for and of a first
+run's twins where they list a whole folder, the observer's look at a file being written, and
+the engine's look at the folder an item was moved into.
+Engine tests `a_folder_moved_while_its_sync_works_in_it_stays_the_folder`,
+`a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher` and
+`a_folder_a_member_moves_while_its_sync_works_in_it_is_moved_there`, scan test
+`a_look_again_takes_nothing_as_gone`, observer tests
+`a_new_folder_moved_before_its_second_look_stays_the_folder` and
+`folders_asked_of_are_looked_at_after_the_queue`.
+
 **Hash on send.** A new file (rule 4) that rule 3 can't match (no vanished file of its size)
 isn't read by the scan: it is hashed as it is sent, so its bytes are read once. While it is
 *free*, with nothing its bytes could be compared with (no base, its node not on the drive,

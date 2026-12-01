@@ -853,9 +853,6 @@ fn what_was_synced_is_listed_and_kept() -> R {
 /// already: the clear leaves that mark, so the change it brought is planned.
 #[test]
 fn a_change_pulled_between_plan_and_clear_is_planned() -> R {
-    use hbsync_engine::testkit::AfterPlan;
-
-    type Then = Box<dyn FnOnce() + Send>;
     // f.txt's header on the drive, live.
     fn f_txt(server: &Mutex<hbsync_remote::fake::FakeServer>) -> RemoteHeader {
         let server = server.lock().expect("server");
@@ -868,16 +865,7 @@ fn a_change_pulled_between_plan_and_clear_is_planned() -> R {
 
     let server = server();
     // What runs once, after the next plan.
-    let then: Arc<Mutex<Option<Then>>> = Arc::default();
-    let hook = {
-        let then = Arc::clone(&then);
-        AfterPlan(Arc::new(move || {
-            let then = then.lock().ok().and_then(|mut t| t.take());
-            if let Some(then) = then {
-                then();
-            }
-        }))
-    };
+    let (hook, then) = once_after_plan();
     let mut a = Client::with_config(&server, "a", move |cfg| {
         cfg.after_plan = Some(hook.clone());
         // The pull lands between the narrow plan and the whole one too.
@@ -1095,4 +1083,64 @@ fn a_file_moved_out_of_a_folder_the_engine_then_moves_stays_its_node() -> R {
     assert_eq!(a.read_text("other/big.txt")?, "big");
     assert_eq!(node_named(&server, "big.txt"), node, "a new node");
     Ok(())
+}
+
+/// A folder moved here while a sync works in it stays the folder it was
+/// ([`moved_while_its_sync_works_in_it`]; sync semantics §3).
+#[test]
+fn a_folder_moved_while_its_sync_works_in_it_stays_the_folder() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a_folder_to_move(&mut a)?;
+    let (hook, then) = once_after_plan();
+    let mut b = Client::with_config(&server, "b", move |cfg| {
+        cfg.after_plan = Some(hook.clone());
+    })?;
+    b.sync()?;
+    moved_while_its_sync_works_in_it(&mut a, &mut b, &then, |_| Ok(()), walked_twice)
+}
+
+/// As the daemon syncs, with a watcher and no walk: the look after the run leaves the
+/// folder's rows and asks the observer, whose events move them before it looks.
+#[test]
+fn a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher() -> R {
+    use std::time::Duration;
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a_folder_to_move(&mut a)?;
+    let (hook, then) = once_after_plan();
+    let mut b = Client::with_config(&server, "b", move |cfg| {
+        cfg.after_plan = Some(hook.clone());
+    })?;
+    b.sync()?;
+    let opts = b.engine.scan_options().clone();
+    let mut observer = hbsync_local::LocalObserver::start(&b.root, opts);
+    if !observer.has_watcher() {
+        return Ok(());
+    }
+    b.engine.start_up(&mut observer, "2026-10-08")?;
+    moved_while_its_sync_works_in_it(
+        &mut a,
+        &mut b,
+        &then,
+        |_| Ok(()),
+        |b| {
+            let first = b.engine.sync("2026-10-08", true)?;
+            // The folders the look left go to the observer, which looks once more (where
+            // no event came for what is gone, nothing else would).
+            b.engine.observe(&mut observer, Duration::ZERO)?;
+            assert!(observer.deadline().is_some(), "not handed on");
+            let mut quiet = 0;
+            while quiet < 15 {
+                match b
+                    .engine
+                    .observe(&mut observer, Duration::from_millis(100))?
+                {
+                    Some(_) => quiet = 0,
+                    None => quiet += 1,
+                }
+            }
+            Ok(vec![first, b.engine.sync("2026-10-08", true)?])
+        },
+    )
 }
