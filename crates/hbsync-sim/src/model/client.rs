@@ -155,6 +155,10 @@ pub(crate) struct Client {
     pub(crate) fetched: BTreeMap<NodeId, DriveVersion>,
     /// Downloads and folders put in place whose commit a crash lost.
     pub(crate) placing: BTreeMap<NodeId, Placement>,
+    /// Folders made in place whose commit a crash lost, with no record of them (never synced
+    /// here): the next sync's scan finds each as a folder it doesn't know
+    /// ([`crate::Sim::recover_unrecorded`]).
+    pub(crate) unrecorded: BTreeSet<NodeId>,
     /// The version of each node `planned_remote` holds (the executor's mirror).
     pub(crate) planned_refs: BTreeMap<NodeId, RemoteRef>,
     /// The nodes in Recently deleted above live nodes, and the server's time of each live
@@ -315,6 +319,7 @@ impl Client {
             coords,
             fetched: BTreeMap::new(),
             placing: BTreeMap::new(),
+            unrecorded: BTreeSet::new(),
             planned_refs: BTreeMap::new(),
             planned_removed: BTreeMap::new(),
             planned_changed: HashMap::new(),

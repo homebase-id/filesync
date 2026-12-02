@@ -349,6 +349,7 @@ impl Sim {
         self.release_filtered(c);
         self.hear_not_theres(c);
         let remote = self.drive_seen(c);
+        self.recover_unrecorded(c, &remote);
         // The pull before the plan: the files it brings that the client hadn't read (§11).
         let server = &self.server;
         let on_drive: Vec<NodeId> = (server.live.keys().chain(server.removed.keys()))
