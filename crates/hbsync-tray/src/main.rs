@@ -151,6 +151,9 @@ struct App {
     updated: Option<(PathBuf, Instant)>,
     /// Set by Restart: the program to run in this one's place once the loop ends.
     restart: Option<PathBuf>,
+    /// When the tray last did something for the user: a pick in its menu, a notification
+    /// shown (its pages keep their own: [`Pages::asked`]).
+    used: Option<Instant>,
     shown: Shown,
     notified: HashMap<&'static str, Instant>,
     /// The folders told refused ([`FolderStatus::refused`]) since they last synced, each with
@@ -212,6 +215,7 @@ impl App {
             // Asked from a thread (the MSIX startup task takes a moment): Event::StartAtLogin.
             start_at_login: false,
             updated: None,
+            used: None,
             restart: None,
             shown: Shown::default(),
             notified: HashMap::new(),
@@ -303,10 +307,14 @@ impl App {
                 self.updated = updated;
                 self.daemon = daemon;
                 self.recent = recent;
-                if let Some((_, since)) = &self.updated {
+                // Not a tray that is quitting (its icon gone, the watcher still to end).
+                if let Some((_, since)) = &self.updated
+                    && self.tray.is_some()
+                {
                     let busy = self.pages.busy().is_some();
-                    let asked = self.pages.asked();
-                    if model::restarts_itself(&self.daemon, since.elapsed(), busy, asked) {
+                    let used = self.used.map(|at| at.elapsed());
+                    let used = used.into_iter().chain(self.pages.asked()).min();
+                    if model::restarts_itself(&self.daemon, since.elapsed(), busy, used) {
                         tracing::info!("replaced by an update, nothing to cut off: restarting");
                         return self.restart_into_update();
                     }
@@ -314,6 +322,7 @@ impl App {
             }
             Event::Menu(id) => {
                 if let Some(action) = self.shown.actions.get(&id).cloned() {
+                    self.used = Some(Instant::now());
                     return self.act(action);
                 }
             }
@@ -486,17 +495,23 @@ impl App {
             return false;
         }
         self.notified.insert(kind, Instant::now());
+        self.used = Some(Instant::now());
         os::notify(summary.into(), body);
         true
     }
 
     /// Ends this tray for the program that replaced it on disk, which is run in its place once
-    /// the loop ends: false, to end it (true with none to run). The daemon goes on; the new
-    /// tray restarts it if it's of another build.
+    /// the loop ends: false, to end it (true with none to run, or none there any more). The
+    /// daemon goes on; the new tray restarts it if it's of another build.
     fn restart_into_update(&mut self) -> bool {
         let Some((exe, _)) = self.updated.clone() else {
             return true;
         };
+        // Gone since it was found (the package removed): this tray stays.
+        if !exe.is_file() {
+            tracing::warn!("{} is no longer there: not restarting", exe.display());
+            return true;
+        }
         self.tray = None;
         self.restart = Some(exe);
         false

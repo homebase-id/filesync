@@ -1256,10 +1256,12 @@ to move it to Applications; under a Linux package (`/usr`) the tray writes no la
 own. On Linux a tray whose program was replaced on disk (`apt upgrade`, `cargo install`)
 restarts into the new one by itself (`model::restarts_itself`): once the update has had a
 minute to settle (the package's other programs are replaced within seconds of the tray's),
-while no folder is catching up or syncing (the new tray restarts the daemon, which ends a
-sync under way), the daemon isn't being started, no login waits for the browser and none of
-the tray's pages was asked for in the last ten minutes (a restart ends the server their forms
-post to). Until then it offers "Restart Homebase Drive to finish the update", which does it
+while the daemon is at rest as its last status tells (no folder catching up, syncing or
+paused, as a pause is told while its transfers still finish; no emptying of Recently
+deleted: the new tray restarts the daemon, which ends what is under way), the daemon isn't
+being started, no login waits for the browser and the tray wasn't used in the last ten
+minutes (a pick in its menu, one of its pages asked for, a notification shown: a restart
+ends the server the pages' forms post to and what a pick started). Until then it offers "Restart Homebase Drive to finish the update", which does it
 when picked (not while a login waits). Either runs the new program in the old one's place
 (`exec`; the instance lock's file closes with it), and that one restarts a daemon of another
 build. With no tray running, the daemon runs the old program until it is started again (#553). A package's
