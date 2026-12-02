@@ -2,11 +2,20 @@
 //! the menu, as plain data (no GUI), so it can be tested.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hbsync_app::protocol::{AccountStatus, Note, RecentItem};
 use hbsync_app::words;
 use hbsync_app::{APP_NAME, DaemonStatus, FolderStatus, State};
 use hbsync_types::activity::{Synced, SyncedKind};
+
+/// How long an update is left to settle before the tray restarts into it: the package's other
+/// programs (the daemon's) are replaced within seconds of the tray's.
+pub(crate) const UPDATE_SETTLES: Duration = Duration::from_secs(60);
+/// A tray used this recently (a pick in its menu, one of its pages asked for) is taken to be
+/// in use still: restarting ends the server its pages' forms post to, and what a pick started
+/// on a thread of its own.
+pub(crate) const IN_USE: Duration = Duration::from_secs(10 * 60);
 
 /// Entries of the recently synced list in the menu.
 pub(crate) const RECENT_SHOWN: usize = 10;
@@ -252,6 +261,35 @@ pub(crate) fn refused_notice(lacks_key: bool) -> String {
     )
 }
 
+/// Whether a tray replaced on disk `replaced_for` ago (an update, on Linux) restarts into the
+/// new program now, unasked: once the update has settled ([`UPDATE_SETTLES`]), while the daemon
+/// is at rest as its last status tells (the new tray restarts it, which ends a sync under way:
+/// an upload starts over; one that begins in the second between isn't seen), the tray is in
+/// the middle of nothing (`busy`: a login waiting for the browser, which comes back to this
+/// tray's pages; a notification on its way) and wasn't used lately (`used` ago: [`IN_USE`]).
+/// Until then the menu's Restart does it when the user says.
+pub(crate) fn restarts_itself(
+    daemon: &Daemon,
+    replaced_for: Duration,
+    busy: bool,
+    used: Option<Duration>,
+) -> bool {
+    let at_rest = match daemon {
+        // Paused is told at once, while the transfers under way still finish; an emptying of
+        // Recently deleted goes on in the background.
+        Daemon::Running(s) => {
+            !s.syncing()
+                && !s.folders.iter().any(|f| f.state == State::Paused)
+                && !s.accounts.iter().any(|a| a.emptying.is_some())
+        }
+        // Being started, or not answering (it may run all the same, a sync under way): the
+        // menu's Restart is there for a daemon that never comes.
+        Daemon::Starting(_) => false,
+        Daemon::NotSetUp | Daemon::Stopped => true,
+    };
+    replaced_for >= UPDATE_SETTLES && at_rest && !busy && used.is_none_or(|ago| ago >= IN_USE)
+}
+
 pub(crate) fn tooltip(view: &View) -> String {
     format!("{APP_NAME} · {}", status_line(view))
 }
@@ -261,7 +299,7 @@ pub(crate) fn menu(view: &View) -> Vec<Item> {
     if view.updated {
         items.push(Item::Action(
             Action::Restart,
-            "Restart to finish the update".into(),
+            format!("Restart {APP_NAME} to finish the update"),
         ));
     }
     let status = view.daemon.status();
@@ -766,9 +804,8 @@ mod tests {
         }
     }
 
-    /// Emptying Recently deleted shows in the menu while it runs, under the status line.
-    #[test]
-    fn emptying_shows_while_it_runs() {
+    /// The daemon running, its folder idle, 3,000 items into emptying Recently deleted.
+    fn emptying() -> Daemon {
         let Daemon::Running(mut daemon) = running(status(State::Idle)) else {
             panic!("running");
         };
@@ -779,7 +816,13 @@ mod tests {
             purge: false,
         });
         daemon.accounts.push(account);
-        let d = Daemon::Running(daemon);
+        Daemon::Running(daemon)
+    }
+
+    /// Emptying Recently deleted shows in the menu while it runs, under the status line.
+    #[test]
+    fn emptying_shows_while_it_runs() {
+        let d = emptying();
         let m = menu(&view(&d, &[]));
         let line = Item::Label("Emptying Recently deleted: 3,000 of 22,367".into());
         assert_eq!(m.iter().position(|i| *i == line), Some(3), "{m:?}");
@@ -1158,7 +1201,45 @@ mod tests {
         v.updated = true;
         assert_eq!(
             menu(&v)[1],
-            Item::Action(Action::Restart, "Restart to finish the update".into())
+            Item::Action(
+                Action::Restart,
+                format!("Restart {APP_NAME} to finish the update")
+            )
         );
+    }
+
+    /// A tray replaced on disk restarts into the update by itself once it has settled, unless
+    /// that would cut something off: a sync under way (a pause just asked for too), an emptying
+    /// of Recently deleted, a daemon being started, a login waiting for the browser, a tray in
+    /// use.
+    #[test]
+    fn an_update_goes_live_by_itself_when_nothing_is_cut_off() {
+        let settled = UPDATE_SETTLES;
+        let goes = |daemon: &Daemon| restarts_itself(daemon, settled, false, None);
+        let idle = running(status(State::Idle));
+        assert!(goes(&idle));
+        for at_rest in [State::Offline, State::Failing, State::Denied] {
+            assert!(goes(&running(status(at_rest))), "{at_rest:?}");
+        }
+        assert!(goes(&Daemon::Stopped) && goes(&Daemon::NotSetUp));
+        for working in [State::Starting, State::Syncing, State::Paused] {
+            assert!(!goes(&running(status(working))), "{working:?}");
+            // One folder of several is enough.
+            assert!(!goes(&Daemon::Running(with_share(status(working)))));
+        }
+        assert!(!goes(&Daemon::Starting(None)), "being started");
+        let unanswered = Daemon::Starting(Some("it didn't answer".into()));
+        assert!(!goes(&unanswered), "it may be syncing");
+        assert!(!goes(&emptying()), "Recently deleted");
+
+        let just_now = settled - Duration::from_secs(1);
+        assert!(
+            !restarts_itself(&idle, just_now, false, None),
+            "not settled"
+        );
+        assert!(!restarts_itself(&idle, settled, true, None), "busy");
+        let lately = Some(IN_USE - Duration::from_secs(1));
+        assert!(!restarts_itself(&idle, settled, false, lately), "in use");
+        assert!(restarts_itself(&idle, settled, false, Some(IN_USE)));
     }
 }

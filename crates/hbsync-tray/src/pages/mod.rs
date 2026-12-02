@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hbsync_app::control;
 use hbsync_app::local_http::{escape, read_request, redirect, respond};
@@ -52,6 +52,8 @@ struct Shared {
     owner_page: Option<String>,
     /// The daemon's latest status, for the deletes page.
     status: Option<FolderStatus>,
+    /// When one of the pages was last asked for.
+    asked: Option<Instant>,
 }
 
 impl Shared {
@@ -103,6 +105,7 @@ impl Pages {
                 approval: false,
                 owner_page: None,
                 status: None,
+                asked: None,
             })),
         };
         let server = Server {
@@ -164,6 +167,11 @@ impl Pages {
     pub(crate) fn set_status(&self, status: Option<FolderStatus>) {
         lock(&self.shared).status = status;
     }
+
+    /// How long ago one of the pages was last asked for, if any was.
+    pub(crate) fn asked(&self) -> Option<Duration> {
+        lock(&self.shared).asked.map(|at| at.elapsed())
+    }
 }
 
 #[derive(Clone)]
@@ -183,6 +191,7 @@ impl Server {
         let Some(page) = request.path.strip_prefix(&prefix) else {
             return respond(&mut stream, 404, "text/plain", b"not here");
         };
+        lock(&self.pages.shared).asked = Some(Instant::now());
         match (request.method.as_str(), page) {
             ("GET", "app-icon.png") => {
                 respond(&mut stream, 200, "image/png", crate::icons::APP_256)

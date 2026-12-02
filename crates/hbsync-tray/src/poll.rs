@@ -95,6 +95,7 @@ struct Watcher {
     /// The program that replaced this one on disk ([`crate::os::replacement`]): once found,
     /// it stays; until then, looked for once a minute.
     replaced: Option<PathBuf>,
+    /// The last look for it: the one that found it, once found (since when it is replaced).
     replaced_looked: Option<Instant>,
     /// The daemon's status comes as it changes ([`Watcher::watch`]).
     watching: bool,
@@ -160,7 +161,7 @@ impl Watcher {
             send(Event::Daemon(
                 daemon,
                 self.recent.clone(),
-                self.replaced.clone(),
+                self.replaced.clone().zip(self.replaced_looked),
             ));
             poke = match woken.recv_timeout(wait) {
                 Ok(poke) => poke,
@@ -267,7 +268,7 @@ impl Watcher {
         send(Event::Daemon(
             Daemon::Starting(None),
             self.recent.clone(),
-            self.replaced.clone(),
+            self.replaced.clone().zip(self.replaced_looked),
         ));
         tracing::info!("starting the daemon");
         match control::start(paths) {

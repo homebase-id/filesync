@@ -12,7 +12,7 @@ use interprocess::local_socket::Stream;
 use super::Daemon;
 use super::answer::status;
 use crate::ipc;
-use crate::protocol::{DaemonStatus, Reply, State};
+use crate::protocol::{DaemonStatus, Reply};
 use crate::sync::{WAIT_AT_MOST, Wakeup, lock};
 
 /// While a folder syncs, the status is sent this often at most.
@@ -117,14 +117,6 @@ impl Watchers {
     }
 }
 
-/// Whether a folder of `status` syncs: its progress changes without telling.
-fn busy(status: &DaemonStatus) -> bool {
-    status
-        .folders
-        .iter()
-        .any(|f| matches!(f.state, State::Starting | State::Syncing))
-}
-
 /// Sends the status to `watchers` each time `changed` is raised (a new watcher raises it too)
 /// and it is news to them, until the daemon is gone.
 pub(super) fn push(daemon: Weak<Daemon>, watchers: Arc<Watchers>) {
@@ -152,7 +144,7 @@ fn send_changes(now: impl Fn() -> Option<DaemonStatus>, changed: &Wakeup, watche
         let Some(now) = now() else {
             return;
         };
-        syncing = busy(&now);
+        syncing = now.syncing();
         watchers.send(&now);
         sent = Instant::now();
     }
@@ -165,7 +157,7 @@ mod tests {
 
     use super::*;
     use crate::Paths;
-    use crate::protocol::FolderStatus;
+    use crate::protocol::{FolderStatus, State};
 
     fn status(pending: u64, state: State) -> DaemonStatus {
         let mut folder = FolderStatus::new(&"a.example".into(), Path::new("/home/a/Homebase"));

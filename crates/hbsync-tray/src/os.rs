@@ -208,6 +208,14 @@ pub(crate) fn name_notifications() {
     }
 }
 
+/// Whether an update replaces this program together with the daemon's (a `.deb`, an `.rpm`):
+/// the tray may then restart into it unasked, and find the new daemon's program beside it. A
+/// build from source or `cargo install` replaces one program at a time: its tray waits for
+/// the menu's Restart.
+pub(crate) fn updates_whole() -> bool {
+    matches!(Install::current(), Install::LinuxPackage)
+}
+
 /// The program that replaced this one on disk since it started (a package or `cargo install`
 /// update): Linux keeps running the old one until it restarts; elsewhere the updater restarts
 /// it. Not when it was removed (nothing to restart into).

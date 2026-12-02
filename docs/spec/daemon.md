@@ -1119,8 +1119,8 @@ started while syncing is stopped says so once, in a notification: that is its qu
 to start. It asks nothing otherwise, as nothing was stopped on purpose:
 - at login, the tray starts the daemon as before (it isn't running yet then);
 - after an update, or a crash, the daemon was stopped without the mark, and is started again;
-- a tray restarting into its update (*Restart to finish the update*, `--restarted`) leaves the
-  daemon as it was and doesn't tell a stop again.
+- a tray restarting into its update (by itself, or *Restart Homebase Drive to finish the
+  update*; `--restarted`) leaves the daemon as it was and doesn't tell a stop again.
 - on Windows, the package's background update closes the tray and the daemon; each asked Windows
   to start it again after an update (`install::restart_after_update`), the tray with
   `--restarted`: it starts the daemon as after a crash, and doesn't tell a stop again. Quitting
@@ -1254,10 +1254,21 @@ startup task (the `Run` key would be virtualized there, and the package's folder
 each version) and names its notifications by its AppUserModelID; a Mac app run from its disk
 image or App Translocation doesn't turn on starting at logon (the path wouldn't last) and says
 to move it to Applications; under a Linux package (`/usr`) the tray writes no launcher of its
-own. On Linux a tray whose program was replaced on disk (`apt upgrade`, `cargo install`) offers
-"Restart to finish the update", which runs the new program in the old one's place (`exec`;
-the instance lock's file closes with it) and restarts a daemon of another build. A package's
-programs are started by their links in `/usr/bin`, which last across package versions.
+own. On Linux a tray whose program was replaced on disk (`apt upgrade`, `cargo install`)
+offers "Restart Homebase Drive to finish the update", which runs the new program in the old
+one's place when picked (`exec`; the instance lock's file closes with it; not while a login
+waits), and that one restarts a daemon of another build. A package's tray (`/usr`: the
+daemon's program is replaced with it) also does so by itself (`model::restarts_itself`): once
+the update has had a minute to settle, while the daemon is at rest as its last status tells
+(no folder catching up, syncing or paused, as a pause is told while its transfers still
+finish; no emptying of Recently deleted: the new tray's restart of the daemon ends what is
+under way), the daemon answers and isn't being started, no login waits for the browser, no
+notification is on its way, and the tray wasn't used in the last ten minutes (a pick in its
+menu, one of its pages asked for: a restart ends the server the pages' forms post to and what
+a pick started). A tray restarted so doesn't tell a stop again, and tells a folder refused
+then once more (as any tray that starts). With no tray running, the daemon runs the old program until it is
+started again (#553). A package's programs are started by their links in `/usr/bin`, which
+last across package versions.
 
 On Linux the tray also lists itself among the desktop's applications each time it starts
 (unless `HBSYNC_HOME` is set): the same entry in `~/.local/share/applications/` and its icon in

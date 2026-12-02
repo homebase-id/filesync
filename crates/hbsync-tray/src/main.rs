@@ -35,8 +35,8 @@ use pages::Pages;
 #[derive(Debug)]
 pub enum Event {
     /// The watcher's latest look at the daemon, the recently synced list, and the program
-    /// that replaced this one on disk ([`os::replacement`]).
-    Daemon(Daemon, Vec<RecentItem>, Option<PathBuf>),
+    /// that replaced this one on disk ([`os::replacement`]), with when it was found.
+    Daemon(Daemon, Vec<RecentItem>, Option<(PathBuf, Instant)>),
     Menu(MenuId),
     /// The login page wants a folder chosen (the OS's picker runs on the main thread).
     PickFolder,
@@ -53,6 +53,9 @@ pub type Sender = Arc<dyn Fn(Event) + Send + Sync>;
 const PROGRAM: &str = autostart::TRAY;
 /// A notification of one kind at most this often.
 const NOTIFY_EVERY: Duration = Duration::from_secs(60);
+/// A notification is on its way for this long (its own thread hands it to the desktop): the
+/// tray doesn't restart into an update under it.
+const NOTICE_SHOWS: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -145,10 +148,15 @@ struct App {
     daemon: Daemon,
     recent: Vec<RecentItem>,
     start_at_login: bool,
-    /// The program that replaced this one on disk ([`os::replacement`]), once seen.
-    updated: Option<PathBuf>,
+    /// The program that replaced this one on disk ([`os::replacement`]), once seen, and since
+    /// when: the tray restarts into it by itself once the update has settled and nothing is
+    /// cut off ([`model::restarts_itself`]).
+    updated: Option<(PathBuf, Instant)>,
     /// Set by Restart: the program to run in this one's place once the loop ends.
     restart: Option<PathBuf>,
+    /// When the tray last did something the user asked for, or set a thread to it: a pick in
+    /// its menu, a folder given its icon (its pages keep their own: [`Pages::asked`]).
+    used: Option<Instant>,
     shown: Shown,
     notified: HashMap<&'static str, Instant>,
     /// The folders told refused ([`FolderStatus::refused`]) since they last synced, each with
@@ -210,6 +218,7 @@ impl App {
             // Asked from a thread (the MSIX startup task takes a moment): Event::StartAtLogin.
             start_at_login: false,
             updated: None,
+            used: None,
             restart: None,
             shown: Shown::default(),
             notified: HashMap::new(),
@@ -268,6 +277,7 @@ impl App {
                         std::thread::spawn(move || {
                             shell::decorate(&paths, &folder, &identity, icons::FOLDER)
                         });
+                        self.used = Some(Instant::now());
                         self.decorated = Some(s.path.clone());
                     }
                     // Its folder of shares, while it is there: an icon of its own. Where it
@@ -280,6 +290,7 @@ impl App {
                     let at = name.map(|name| s.path.join(name));
                     if at != self.decorated_shares {
                         let was = std::mem::replace(&mut self.decorated_shares, at);
+                        self.used = Some(Instant::now());
                         let (paths, folder, identity, name) = (
                             self.paths.clone(),
                             s.path.clone(),
@@ -301,9 +312,25 @@ impl App {
                 self.updated = updated;
                 self.daemon = daemon;
                 self.recent = recent;
+                // Not a tray that is quitting (its icon gone, the watcher still to end).
+                if let Some((_, since)) = &self.updated
+                    && self.tray.is_some()
+                    && os::updates_whole()
+                {
+                    let told = |at: &Instant| at.elapsed() < NOTICE_SHOWS;
+                    let busy = self.pages.busy().is_some() || self.notified.values().any(told);
+                    let used = self.used.map(|at| at.elapsed());
+                    let used = used.into_iter().chain(self.pages.asked()).min();
+                    if model::restarts_itself(&self.daemon, since.elapsed(), busy, used)
+                        && !self.restart_into_update()
+                    {
+                        return false;
+                    }
+                }
             }
             Event::Menu(id) => {
                 if let Some(action) = self.shown.actions.get(&id).cloned() {
+                    self.used = Some(Instant::now());
                     return self.act(action);
                 }
             }
@@ -418,12 +445,13 @@ impl App {
                     );
                     return true;
                 }
-                // The daemon goes on; the new tray restarts it if it's of another build.
-                if let Some(exe) = self.updated.clone() {
-                    self.tray = None;
-                    self.restart = Some(exe);
-                    return false;
+                if self.restart_into_update() {
+                    // Nothing to restart into after all (its package removed since).
+                    let gone = "The new version is no longer on this computer.";
+                    os::notify("Restart".into(), gone.into());
+                    return true;
                 }
+                return false;
             }
             Action::StartSyncing => {
                 if let Err(e) = control::clear_stopped(&self.paths) {
@@ -483,6 +511,25 @@ impl App {
         self.notified.insert(kind, Instant::now());
         os::notify(summary.into(), body);
         true
+    }
+
+    /// Ends this tray for the program that replaced it on disk, which is run in its place once
+    /// the loop ends: false, to end it (true with none to run, or none there any more). The
+    /// daemon goes on; the new tray restarts it if it's of another build.
+    fn restart_into_update(&mut self) -> bool {
+        let Some((exe, _)) = self.updated.clone() else {
+            return true;
+        };
+        // Gone since it was found (its package removed): this tray stays. (Asked at every
+        // look while so: not worth a line in the log each time.)
+        if !exe.is_file() {
+            tracing::debug!("{} is no longer there: not restarting", exe.display());
+            return true;
+        }
+        tracing::info!("replaced by an update: restarting into it");
+        self.tray = None;
+        self.restart = Some(exe);
+        false
     }
 
     /// Brings the icon, tooltip and menu up to date, changing only what changed.
