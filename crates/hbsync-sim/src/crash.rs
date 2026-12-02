@@ -8,18 +8,20 @@ use hbsync_engine::plan::TagWrite;
 use hbsync_engine::reconcile::{DriveVersion, Op};
 use hbsync_engine::tree::Tree;
 use hbsync_platform::Os;
-use hbsync_types::{NodeId, Tags};
+use hbsync_platform::name::name_key;
+use hbsync_types::{NodeId, NodeState, Tags};
 
 use crate::Sim;
 use crate::exec::Outcome;
-use crate::model::client::{rekey_client, verdict};
+use crate::model::client::verdict;
 use crate::model::server::time;
 
 impl Sim {
     /// Client `c` dies during its next step ([`Event::Crash`]): a download it fetched, or a
     /// folder synced before (the engine's write-ahead record), is put in place and its commit
-    /// lost; a delete is moved aside, or, aside already, unlinked part way and its commit lost;
-    /// anything else isn't started.
+    /// lost; a folder with no record is made too, for the next plan to say whose it is
+    /// ([`Sim::recover_unrecorded`]); a delete is moved aside, or, aside already, unlinked
+    /// part way and its commit lost; anything else isn't started.
     ///
     /// [`Event::Crash`]: crate::Event::Crash
     pub(crate) fn crash(&mut self, c: usize) {
@@ -90,7 +92,8 @@ impl Sim {
             }
             // A folder is made in place, then the crash, before its tags are written. Only one
             // synced before has the engine's write-ahead record, on the version its read before
-            // the write gives (`MkdirRead::record`).
+            // the write gives (`MkdirRead::record`). One without a record waits for the next
+            // plan ([`Sim::recover_unrecorded`]).
             Some(op @ Op::LocalMkdir { node, .. }) => {
                 let client = &self.clients[c];
                 let synced_before = client.base.contains(node);
@@ -108,6 +111,7 @@ impl Sim {
                         self.lose_commit(c, &op, record, Some(Tags::default()), fresh);
                     } else {
                         self.placed_back(c, node);
+                        self.clients[c].unrecorded.insert(node);
                     }
                 }
             }
@@ -330,16 +334,38 @@ impl Sim {
                 // An item new to this client (a first download, a folder made again after a
                 // local delete) moved or changed since it was put in place: the scan found it
                 // as a new item, and recovery doesn't take it for the node.
-                let new = self.ids.fresh();
-                rekey_client(&mut self.clients[c], node, new);
-                self.retrack(c, node, new);
-                // The node's item here is gone with it: what the user did to the item (a move,
-                // a change) made it another, and the node's removal from the drive is theirs,
-                // as a delete's (the item lives on as the new one).
-                self.user_removed(c, node);
+                // What the user did to the item (a move, a change) made it another.
+                self.make_new(c, node);
             }
         }
         settled
+    }
+
+    /// What client `c`'s next sync does with the folders it made whose commit a crash lost
+    /// with no record ([`Sim::crash`]: never synced here, or with no version to record on):
+    /// its scan finds each as a folder it doesn't know, and only adoption makes that the
+    /// drive's node again (the engine's `adopt`): where the drive as the client reads it now
+    /// (`remote`) has the node at the folder's place, and the client no base of it. Anywhere
+    /// else (the node renamed, moved, removed or no longer shared with it meanwhile, or the
+    /// folder moved here) the folder is a new item.
+    ///
+    /// Not modelled: the engine's adoption pairs the folder with any folder of that name the
+    /// drive has at its place, not only the node it was made for (the node renamed, say, and
+    /// another folder made under its old name): the simulator keeps both there, the new item
+    /// under a conflict name, as it does a user's own new folder beside the drive's.
+    pub(crate) fn recover_unrecorded(&mut self, c: usize, remote: &Tree) {
+        let place = |s: &NodeState| (s.parent, name_key(&s.name));
+        for node in std::mem::take(&mut self.clients[c].unrecorded) {
+            let client = &self.clients[c];
+            let Some(here) = client.local.get(node) else {
+                continue; // deleted here since
+            };
+            let adopted = !client.base.contains(node)
+                && (remote.get(node)).is_some_and(|there| place(there) == place(here));
+            if !adopted {
+                self.make_new(c, node);
+            }
+        }
     }
 
     /// The record `p` of the node's own item on client `c` dropped (the item changed since): the
@@ -546,6 +572,12 @@ mod tests {
             sim.clients[0].local.contains(node),
             "made in place all the same"
         );
+        // The next sync's scan finds a folder it doesn't know, and adoption never pairs one
+        // with a node this client has a base of: a new item, though the drive has the node
+        // at its place.
+        sim.plan(0);
+        assert!(!sim.clients[0].local.contains(node));
+        assert_eq!(sim.local_paths(0), ["d"]);
         // Never synced: made in place, without a record.
         let mut sim = Sim::new(1);
         let node = sim.ids.fresh();
@@ -562,6 +594,44 @@ mod tests {
         sim.crash(0);
         assert!(sim.clients[0].local.contains(node));
         assert!(sim.clients[0].placing.is_empty());
+    }
+
+    /// A folder never synced here, made in place, and the client dies before its commit: no
+    /// record says whose it is. The next sync takes it for the drive's node only where the
+    /// drive, as the client reads it then, has that node at the folder's place. Renamed there
+    /// meanwhile, or removed, the folder is a new item: it goes up as one, and the renamed
+    /// node comes down beside it.
+    #[test]
+    fn a_folder_made_without_a_record_is_the_node_only_where_the_drive_has_it_there() {
+        // What the drive does meanwhile, whether the folder is still the node, and the end.
+        let made_then = |meanwhile: &dyn Fn(&mut Sim, NodeId), same: bool, end: &[&str]| {
+            let mut sim = Sim::new(1);
+            let d = sim.ids.fresh();
+            sim.server.put(d, NodeState::folder(NodeId::ROOT, "d"));
+            sim.plan(0);
+            assert!(matches!(
+                sim.clients[0].plan.front(),
+                Some((Op::LocalMkdir { node, .. }, _)) if *node == d
+            ));
+            sim.crash(0);
+            assert_eq!(sim.local_paths(0), ["d"]);
+            meanwhile(&mut sim, d);
+            sim.plan(0);
+            assert_eq!(sim.clients[0].local.contains(d), same);
+            assert!(sim.clients[0].unrecorded.is_empty(), "decided once");
+            assert!(sim.quiesce(10));
+            sim.check().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(sim.local_paths(0), end);
+            assert_eq!(sim.server_paths(), end);
+        };
+        made_then(&|_, _| {}, true, &["d"]);
+        let renamed = |sim: &mut Sim, d| {
+            let file = sim.server.live[&d].remote.file_id;
+            let folder = NodeState::folder(NodeId::ROOT, "e");
+            sim.server.put_as(d, folder, Some(file));
+        };
+        made_then(&renamed, false, &["d", "e"]);
+        made_then(&|sim, d| sim.remove_live([d], true), false, &["d"]);
     }
 
     /// The version client 0's base of `node` is at.

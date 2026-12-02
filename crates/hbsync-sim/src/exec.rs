@@ -349,6 +349,7 @@ impl Sim {
         self.release_filtered(c);
         self.hear_not_theres(c);
         let remote = self.drive_seen(c);
+        self.recover_unrecorded(c, &remote);
         // The pull before the plan: the files it brings that the client hadn't read (§11).
         let server = &self.server;
         let on_drive: Vec<NodeId> = (server.live.keys().chain(server.removed.keys()))
@@ -951,17 +952,25 @@ impl Sim {
             .collect();
         tracked.sort();
         for n in tracked {
-            let new = self.ids.fresh();
             let client = &mut self.clients[c];
             client.parked.remove(&n);
             // Its row goes from the scan, and with it the mark of a hash still to read.
             client.unhashed.remove(&n);
-            rekey_client(client, n, new);
-            self.retrack(c, n, new);
-            // The user's rule took it out of what this client syncs: its removal from the
-            // drive (§10) is theirs.
-            self.user_removed(c, n);
+            // The user's rule took it out of what this client syncs (§10).
+            self.make_new(c, n);
         }
+    }
+
+    /// Client `c`'s item of `node` is another item from now on, with a new id of its own (as
+    /// the scan gives one it doesn't know). The node has no item here any more: where it was
+    /// synced here, its removal from the drive is the user's, as a delete's (the item lives
+    /// on as the new one).
+    pub(crate) fn make_new(&mut self, c: usize, node: NodeId) {
+        let new = self.ids.fresh();
+        rekey_client(&mut self.clients[c], node, new);
+        self.retrack(c, node, new);
+        self.user_removed(c, node);
+        self.note(|_| format!("c{c}: {node:?}'s item is a new one, {new:?}"));
     }
 
     /// The folders in Recently deleted that the live nodes of `remote` (client `c`'s view of

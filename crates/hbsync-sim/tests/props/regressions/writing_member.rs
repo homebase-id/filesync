@@ -688,3 +688,40 @@ fn a_bit_set_by_the_member_and_the_owner_s_edit_are_both_kept() {
     assert_eq!(sim.drive_executable(file), Some(true), "sent up");
     assert_eq!(sim.local_executable(0, file), Some(true));
 }
+
+/// The member's sync dies while it makes a folder of the owner's for the first time (never
+/// synced here: the engine keeps no record of it, and its scan finds a folder it doesn't
+/// know), and the owner withdraws that folder's share before the member syncs again. The
+/// folder on the member's disk is then one of its own, made new in the folder it may add to:
+/// never the owner's node, which the member no longer reads, sent again (#550).
+#[test]
+fn a_folder_made_before_a_crash_and_withdrawn_since_is_sent_as_the_members_own() {
+    use Action::*;
+    let mut sim = Sim::new(3).with_writing_member(2).with_narrow_check();
+    sim.run(&[act(0, CreateFolder { parent: 0, name: 1 })]);
+    let b = folder_pick(&sim, 0, "b");
+    sim.run(&[act(0, CreateFolder { parent: b, name: 0 })]);
+    settle(&mut sim);
+    let a = sim.item(0, "b/a").expect("the owner's folder");
+    share(&mut sim, "b");
+    share(&mut sim, "b/a");
+    // The member plans both folders and makes `b`.
+    sim.run(&[Event::Plan { client: 2 }, Event::Step { client: 2 }]);
+    assert_eq!(sim.local_paths(2), ["b"]);
+    turn(&mut sim, "b");
+    share(&mut sim, "b/a"); // withdrawn
+    // It dies making `b/a`: on its disk, its commit lost.
+    sim.run(&[Event::Crash { client: 2 }]);
+    assert_eq!(sim.local_paths(2), ["b", "b/a"]);
+    settle(&mut sim);
+    assert_eq!(
+        sim.item(0, "b/a"),
+        Some(a),
+        "the owner's folder is as it was"
+    );
+    let both = ["b", "b/a", "b/a (conflict 1)"];
+    assert_eq!(sim.server_paths(), both);
+    assert_eq!(sim.local_paths(0), both);
+    assert_eq!(sim.local_paths(2), ["b", "b/a (conflict 1)"]);
+    assert!(sim.moved_out(2).is_empty(), "{:?}", sim.moved_out(2));
+}

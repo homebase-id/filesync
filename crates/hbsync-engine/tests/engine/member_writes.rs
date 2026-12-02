@@ -306,6 +306,53 @@ fn what_a_member_makes_in_a_folder_shared_for_editing_reaches_the_sharer() -> R 
     Ok(())
 }
 
+/// The member's sync dies while it makes a folder of the sharer's for the first time (on its
+/// disk, the commit lost; never synced here, so no record of it is kept), and the sharer
+/// withdraws that folder's share before the member syncs again. The folder left on the
+/// member's disk is then one it doesn't know, and no node it reads is at its place: it goes
+/// up as the member's own new folder, into the folder it may add to. The sharer's folder is
+/// never written: the two stand side by side (#550).
+#[test]
+fn a_folder_made_before_a_crash_and_withdrawn_since_goes_up_as_the_members_own() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    fs::create_dir_all(a.root.join("L/a"))?;
+    a.sync()?;
+    share_to_edit(&a, &server, "L")?;
+    let (mut b, out) = writing_member(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.tree_text(""), ["L/"]);
+    let theirs = common::header_named(&server, "a");
+    share_to_read(&a, &server, "a")?;
+    let remote = Box::new(b.remote.clone());
+    b.restart_with(remote, |c| {
+        c.exec.hooks.crash_at = Some(CrashPoint::AfterPlaced)
+    })?;
+    assert!(b.sync().is_err(), "it dies once the folder is made");
+    assert!(b.root.join("L/a").is_dir());
+    a.remote.withdraw(theirs.file_id)?;
+    server.lock().map_err(|_| "poisoned")?.tick();
+
+    b.restart()?;
+    let report = b.sync()?;
+    assert_eq!(report.ops_done, 1, "one create");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    nothing_moved_out(&out)?;
+    // Two folders `a` on the sharer's drive: its own, as it was, and the member's new one.
+    {
+        let s = server.lock().map_err(|_| "poisoned")?;
+        assert_eq!(s.live_names(), ["L", "a", "a"]);
+        assert!(s.live().any(|h| *h == theirs), "the sharer's is as it was");
+    }
+    a.sync()?;
+    assert_eq!(a.tree_text(""), ["L/", "L/a (conflict 1)/", "L/a/"]);
+    b.sync()?;
+    assert_eq!(b.tree_text(""), ["L/", "L/a (conflict 1)/"]);
+    nothing_moved_out(&out)
+}
+
 /// A file edited by both in a folder shared for editing: the sharer's version keeps the
 /// file, and the member's becomes a conflict copy beside it, on both sides. A move between
 /// two folders shared for editing reaches the sharer.
