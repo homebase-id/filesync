@@ -52,8 +52,7 @@ struct Shared {
     owner_page: Option<String>,
     /// The daemon's latest status, for the deletes page.
     status: Option<FolderStatus>,
-    /// When one of the pages was last asked for: taken to be open in a browser for a while
-    /// after ([`Pages::asked`]).
+    /// When one of the pages was last asked for.
     asked: Option<Instant>,
 }
 
@@ -169,8 +168,7 @@ impl Pages {
         lock(&self.shared).status = status;
     }
 
-    /// How long ago one of the pages was last asked for, if any was: a tray that restarts
-    /// ends the server an open page's forms post to.
+    /// How long ago one of the pages was last asked for, if any was.
     pub(crate) fn asked(&self) -> Option<Duration> {
         lock(&self.shared).asked.map(|at| at.elapsed())
     }

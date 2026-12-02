@@ -320,6 +320,14 @@ pub struct DaemonStatus {
 }
 
 impl DaemonStatus {
+    /// Whether a folder syncs (catching up too): its progress changes without telling, and
+    /// stopping the daemon now would end a sync under way.
+    pub fn syncing(&self) -> bool {
+        self.folders
+            .iter()
+            .any(|f| matches!(f.state, State::Starting | State::Syncing))
+    }
+
     /// The main folder (holding the drive's root) of the first account: the one the tray and
     /// the CLI show first. Never what another identity shares.
     pub fn main_folder(&self) -> Option<&FolderStatus> {

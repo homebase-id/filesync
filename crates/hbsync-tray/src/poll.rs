@@ -93,7 +93,7 @@ struct Watcher {
     /// Restarted a daemon of another version once (after an update).
     restarted: bool,
     /// The program that replaced this one on disk ([`crate::os::replacement`]): once found,
-    /// it stays; until then, looked for once a minute.
+    /// it stays; until then, looked for once a minute. Found at the last look: since then.
     replaced: Option<PathBuf>,
     replaced_looked: Option<Instant>,
     /// The daemon's status comes as it changes ([`Watcher::watch`]).
@@ -160,7 +160,7 @@ impl Watcher {
             send(Event::Daemon(
                 daemon,
                 self.recent.clone(),
-                self.replaced.clone(),
+                self.replaced.clone().zip(self.replaced_looked),
             ));
             poke = match woken.recv_timeout(wait) {
                 Ok(poke) => poke,
@@ -267,7 +267,7 @@ impl Watcher {
         send(Event::Daemon(
             Daemon::Starting(None),
             self.recent.clone(),
-            self.replaced.clone(),
+            self.replaced.clone().zip(self.replaced_looked),
         ));
         tracing::info!("starting the daemon");
         match control::start(paths) {

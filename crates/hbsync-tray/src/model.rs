@@ -273,10 +273,7 @@ pub(crate) fn restarts_itself(
     page_asked: Option<Duration>,
 ) -> bool {
     let at_rest = match daemon {
-        Daemon::Running(s) => !s
-            .folders
-            .iter()
-            .any(|f| matches!(f.state, State::Starting | State::Syncing)),
+        Daemon::Running(s) => !s.syncing(),
         // Being started: the tray that started it goes on watching it.
         Daemon::Starting(_) => false,
         Daemon::NotSetUp | Daemon::Stopped => true,
@@ -1205,58 +1202,32 @@ mod tests {
     /// for the browser, a page of the tray's in use.
     #[test]
     fn an_update_goes_live_by_itself_when_nothing_is_cut_off() {
-        let (settled, long_ago) = (UPDATE_SETTLES, Some(PAGE_IN_USE));
+        let settled = UPDATE_SETTLES;
+        let goes = |daemon: &Daemon| restarts_itself(daemon, settled, false, None);
         let idle = running(status(State::Idle));
-        assert!(restarts_itself(&idle, settled, false, None));
-        assert!(restarts_itself(&idle, settled, false, long_ago));
+        assert!(goes(&idle));
         for at_rest in [State::Paused, State::Offline, State::Failing, State::Denied] {
-            assert!(restarts_itself(
-                &running(status(at_rest)),
-                settled,
-                false,
-                None
-            ));
+            assert!(goes(&running(status(at_rest))), "{at_rest:?}");
         }
-        assert!(restarts_itself(&Daemon::Stopped, settled, false, None));
-        assert!(restarts_itself(&Daemon::NotSetUp, settled, false, None));
+        assert!(goes(&Daemon::Stopped) && goes(&Daemon::NotSetUp));
+        for syncing in [State::Starting, State::Syncing] {
+            assert!(!goes(&running(status(syncing))), "{syncing:?}");
+            // One folder of several is enough.
+            assert!(!goes(&Daemon::Running(with_share(status(syncing)))));
+        }
+        assert!(!goes(&Daemon::Starting(None)));
 
         let just_now = settled - Duration::from_secs(1);
         assert!(
             !restarts_itself(&idle, just_now, false, None),
             "not settled"
         );
-        for syncing in [State::Starting, State::Syncing] {
-            let daemon = running(status(syncing));
-            assert!(
-                !restarts_itself(&daemon, settled, false, None),
-                "{syncing:?}"
-            );
-        }
-        // One folder of several syncing is enough.
-        let Daemon::Running(mut both) = running(status(State::Idle)) else {
-            unreachable!()
-        };
-        both.folders.push(status(State::Syncing));
-        assert!(!restarts_itself(
-            &Daemon::Running(both),
-            settled,
-            false,
-            None
-        ));
-        assert!(!restarts_itself(
-            &Daemon::Starting(None),
-            settled,
-            false,
-            None
-        ));
         assert!(
             !restarts_itself(&idle, settled, true, None),
             "a login waits"
         );
         let lately = Some(PAGE_IN_USE - Duration::from_secs(1));
-        assert!(
-            !restarts_itself(&idle, settled, false, lately),
-            "a page in use"
-        );
+        assert!(!restarts_itself(&idle, settled, false, lately), "in use");
+        assert!(restarts_itself(&idle, settled, false, Some(PAGE_IN_USE)));
     }
 }
