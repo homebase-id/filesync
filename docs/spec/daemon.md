@@ -1254,18 +1254,20 @@ each version) and names its notifications by its AppUserModelID; a Mac app run f
 image or App Translocation doesn't turn on starting at logon (the path wouldn't last) and says
 to move it to Applications; under a Linux package (`/usr`) the tray writes no launcher of its
 own. On Linux a tray whose program was replaced on disk (`apt upgrade`, `cargo install`)
-restarts into the new one by itself (`model::restarts_itself`): once the update has had a
-minute to settle (the package's other programs are replaced within seconds of the tray's),
-while the daemon is at rest as its last status tells (no folder catching up, syncing or
-paused, as a pause is told while its transfers still finish; no emptying of Recently
-deleted: the new tray restarts the daemon, which ends what is under way), the daemon isn't
-being started, no login waits for the browser and the tray wasn't used in the last ten
-minutes (a pick in its menu, one of its pages asked for, a notification shown: a restart
-ends the server the pages' forms post to and what a pick started). Until then it offers "Restart Homebase Drive to finish the update", which does it
-when picked (not while a login waits). Either runs the new program in the old one's place
-(`exec`; the instance lock's file closes with it), and that one restarts a daemon of another
-build. With no tray running, the daemon runs the old program until it is started again (#553). A package's
-programs are started by their links in `/usr/bin`, which last across package versions.
+offers "Restart Homebase Drive to finish the update", which runs the new program in the old
+one's place when picked (`exec`; the instance lock's file closes with it; not while a login
+waits), and that one restarts a daemon of another build. A package's tray (`/usr`: the
+daemon's program is replaced with it) also does so by itself (`model::restarts_itself`): once
+the update has had a minute to settle, while the daemon is at rest as its last status tells
+(no folder catching up, syncing or paused, as a pause is told while its transfers still
+finish; no emptying of Recently deleted: the new tray's restart of the daemon ends what is
+under way), the daemon answers and isn't being started, no login waits for the browser, no
+notification is on its way, and the tray wasn't used in the last ten minutes (a pick in its
+menu, one of its pages asked for: a restart ends the server the pages' forms post to and what
+a pick started). A tray restarted so doesn't tell again what the one before told (a stop,
+the folders refused then). With no tray running, the daemon runs the old program until it is
+started again (#553). A package's programs are started by their links in `/usr/bin`, which
+last across package versions.
 
 On Linux the tray also lists itself among the desktop's applications each time it starts
 (unless `HBSYNC_HOME` is set): the same entry in `~/.local/share/applications/` and its icon in

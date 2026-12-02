@@ -36,9 +36,9 @@ Windows, macOS and Linux. Like Dropbox, but the files live on your own Homebase.
 
 From a terminal instead of steps 2 and 3: `hbsync setup <your identity>`.
 
-After an update on Linux, Homebase Drive restarts into the new version by itself, a minute or
-two later, once nothing is syncing. Until then the menu offers **Restart Homebase Drive to
-finish the update**.
+After an update of the Linux package, Homebase Drive restarts into the new version by itself
+once nothing is syncing or paused and you haven't used it for ten minutes. Until then the menu
+offers **Restart Homebase Drive to finish the update**.
 
 Your Homebase needs odin-core v0.1.997 or newer.
 

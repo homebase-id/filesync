@@ -53,6 +53,9 @@ pub type Sender = Arc<dyn Fn(Event) + Send + Sync>;
 const PROGRAM: &str = autostart::TRAY;
 /// A notification of one kind at most this often.
 const NOTIFY_EVERY: Duration = Duration::from_secs(60);
+/// A notification is on its way for this long (its own thread hands it to the desktop): the
+/// tray doesn't restart into an update under it.
+const NOTICE_SHOWS: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -151,8 +154,8 @@ struct App {
     updated: Option<(PathBuf, Instant)>,
     /// Set by Restart: the program to run in this one's place once the loop ends.
     restart: Option<PathBuf>,
-    /// When the tray last did something for the user: a pick in its menu, a notification
-    /// shown (its pages keep their own: [`Pages::asked`]).
+    /// When the tray last did something the user asked for, or set a thread to it: a pick in
+    /// its menu, a folder given its icon (its pages keep their own: [`Pages::asked`]).
     used: Option<Instant>,
     shown: Shown,
     notified: HashMap<&'static str, Instant>,
@@ -167,6 +170,9 @@ struct App {
     /// A stop found at the watcher's first look is told; not after restarting into an update
     /// ([`hbsync_app::install::RESTARTED`]).
     tell_stopped: bool,
+    /// Restarted into an update: the folders refused at the first look at a running daemon
+    /// were told by the tray before, and aren't told again.
+    told_before: bool,
 }
 
 /// What the tray shows now, to change only what changed.
@@ -223,6 +229,7 @@ impl App {
             decorated: None,
             decorated_shares: None,
             tell_stopped: !hbsync_app::install::restarted(),
+            told_before: hbsync_app::install::restarted(),
         })
     }
 
@@ -274,6 +281,7 @@ impl App {
                         std::thread::spawn(move || {
                             shell::decorate(&paths, &folder, &identity, icons::FOLDER)
                         });
+                        self.used = Some(Instant::now());
                         self.decorated = Some(s.path.clone());
                     }
                     // Its folder of shares, while it is there: an icon of its own. Where it
@@ -286,6 +294,7 @@ impl App {
                     let at = name.map(|name| s.path.join(name));
                     if at != self.decorated_shares {
                         let was = std::mem::replace(&mut self.decorated_shares, at);
+                        self.used = Some(Instant::now());
                         let (paths, folder, identity, name) = (
                             self.paths.clone(),
                             s.path.clone(),
@@ -310,13 +319,16 @@ impl App {
                 // Not a tray that is quitting (its icon gone, the watcher still to end).
                 if let Some((_, since)) = &self.updated
                     && self.tray.is_some()
+                    && os::updates_whole()
                 {
-                    let busy = self.pages.busy().is_some();
+                    let told = |at: &Instant| at.elapsed() < NOTICE_SHOWS;
+                    let busy = self.pages.busy().is_some() || self.notified.values().any(told);
                     let used = self.used.map(|at| at.elapsed());
                     let used = used.into_iter().chain(self.pages.asked()).min();
-                    if model::restarts_itself(&self.daemon, since.elapsed(), busy, used) {
-                        tracing::info!("replaced by an update, nothing to cut off: restarting");
-                        return self.restart_into_update();
+                    if model::restarts_itself(&self.daemon, since.elapsed(), busy, used)
+                        && !self.restart_into_update()
+                    {
+                        return false;
                     }
                 }
             }
@@ -477,8 +489,9 @@ impl App {
         // Told only once shown: one held back (a notification of its kind a moment ago) is
         // told at the next look.
         let refused = refused_untold(next, &mut self.told_denied);
+        let told = matches!(next, Daemon::Running(_)) && std::mem::take(&mut self.told_before);
         for (kind, lacks_key, body, folders) in refused_notices(&refused) {
-            if self.notify_once(kind, "Log in again", body) {
+            if told || self.notify_once(kind, "Log in again", body) {
                 let told = folders.into_iter().map(|path| (path, lacks_key));
                 self.told_denied.extend(told);
             }
@@ -495,7 +508,6 @@ impl App {
             return false;
         }
         self.notified.insert(kind, Instant::now());
-        self.used = Some(Instant::now());
         os::notify(summary.into(), body);
         true
     }
@@ -507,11 +519,13 @@ impl App {
         let Some((exe, _)) = self.updated.clone() else {
             return true;
         };
-        // Gone since it was found (the package removed): this tray stays.
+        // Gone since it was found (the package removed): this tray stays, and the watcher
+        // looks for another.
         if !exe.is_file() {
             tracing::warn!("{} is no longer there: not restarting", exe.display());
             return true;
         }
+        tracing::info!("replaced by an update: restarting into it");
         self.tray = None;
         self.restart = Some(exe);
         false

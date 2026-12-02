@@ -114,6 +114,10 @@ impl Watcher {
     ) {
         let mut poke = Poke::Look;
         loop {
+            // Gone again (its package removed): looked for anew.
+            if self.replaced.as_ref().is_some_and(|exe| !exe.is_file()) {
+                self.replaced = None;
+            }
             if self.replaced.is_none()
                 && self
                     .replaced_looked
