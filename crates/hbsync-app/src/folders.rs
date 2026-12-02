@@ -442,7 +442,12 @@ pub fn desktops_seen(
         return Ok(DesktopsSeen::default());
     };
     let (before, naming) = match desktop_at(&mut db, path)? {
-        Some(folder) => (Some(db.name_of(folder.top)?), db.desktop_naming(folder.id)?),
+        // The name to give first: a sync landing between the two reads gives the drive's
+        // name, which is shown over a name that just stopped waiting.
+        Some(folder) => {
+            let naming = db.desktop_naming(folder.id)?;
+            (Some(db.name_of(folder.top)?), naming)
+        }
         None => (None, None),
     };
     Ok(DesktopsSeen {
@@ -824,6 +829,19 @@ mod tests {
         let seen = desktops_seen(&paths, &c, &desk)?;
         assert_eq!(seen.before, Some(Some("Old pc ".into())));
         assert_eq!(seen.naming, None, "named so already");
+        // Renamed here, not synced since: the new name waits, the drive's is as it was.
+        assert!(
+            add(
+                &paths,
+                &Root::desktop(&c, &desk, joined),
+                Some("New pc"),
+                false
+            )?
+            .named
+        );
+        let seen = desktops_seen(&paths, &c, &desk)?;
+        assert_eq!(seen.before, Some(Some("Old pc ".into())));
+        assert_eq!(seen.naming.as_deref(), Some("New pc"));
         assert_eq!(seen.listed, [(joined, "Old pc ".into())]);
         Ok(())
     }
