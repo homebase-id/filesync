@@ -422,9 +422,12 @@ fn desktop_at(db: &mut AccountReader, path: &Path) -> Result<Option<FolderRow>, 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct DesktopsSeen {
     /// Synced here before ([`desktop`] takes its folder again): the name that folder has on the
-    /// drive; where it isn't there now (just added: its first sync makes it; or gone: it comes
-    /// back at its next sync), the name it is to have there (`None`: none set either).
+    /// drive (`None`: not there now; it comes back at its next sync).
     pub before: Option<Option<String>>,
+    /// The name its next sync gives that folder (just added, or renamed here, and not synced
+    /// since): what to show for one not on the drive yet. As asked for: where another folder
+    /// in Desktops has the name, the drive numbers it.
+    pub naming: Option<String>,
     /// The folders in Desktops on the drive (the computers' Desktops), by name.
     pub listed: Vec<(NodeId, String)>,
 }
@@ -438,15 +441,13 @@ pub fn desktops_seen(
     let Some(mut db) = AccountReader::open(&paths.account_db(identity), identity)? else {
         return Ok(DesktopsSeen::default());
     };
-    let before = match desktop_at(&mut db, path)? {
-        Some(folder) => Some(match db.name_of(folder.top)? {
-            Some(name) => Some(name),
-            None => db.desktop_name(folder.id)?,
-        }),
-        None => None,
+    let (before, naming) = match desktop_at(&mut db, path)? {
+        Some(folder) => (Some(db.name_of(folder.top)?), db.desktop_naming(folder.id)?),
+        None => (None, None),
     };
     Ok(DesktopsSeen {
         before,
+        naming,
         listed: db.desktops()?,
     })
 }
@@ -774,12 +775,11 @@ mod tests {
             Some(computer.as_deref().unwrap_or("Computer"))
         );
 
-        // Known from before by its path alone. Its folder isn't on the drive yet (never
-        // synced): the name it is to have there, as the folders page shows one just added.
-        assert_eq!(
-            desktops_seen(&paths, &a, &desk)?.before,
-            Some(Some("Work laptop".into()))
-        );
+        // Known from before by its path alone (its folder not on the drive yet: never synced),
+        // with the name its first sync gives it, for the folders page to show meanwhile.
+        let seen = desktops_seen(&paths, &a, &desk)?;
+        assert_eq!(seen.before, Some(None));
+        assert_eq!(seen.naming.as_deref(), Some("Work laptop"));
         assert_eq!(desktops_seen(&paths, &a, &other)?.before, None);
 
         remove(&paths, &desk)?;
@@ -823,6 +823,7 @@ mod tests {
         );
         let seen = desktops_seen(&paths, &c, &desk)?;
         assert_eq!(seen.before, Some(Some("Old pc ".into())));
+        assert_eq!(seen.naming, None, "named so already");
         assert_eq!(seen.listed, [(joined, "Old pc ".into())]);
         Ok(())
     }

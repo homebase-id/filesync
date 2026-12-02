@@ -1174,7 +1174,8 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
   typed (the computer's name to start with), or one of the folders there to join, meant for
   this computer's from before, which keeps its name; synced, its folder's name on the drive is
   shown and renamed from the page as `hbsync add desktop --name` renames it, a rename made
-  elsewhere included. The page reads the account's DB read-only for this, with or without the
+  elsewhere included; just added, its folder not on the drive yet, the name its first sync
+  gives it is shown, and with none known the page says the name shows once it has synced. The page reads the account's DB read-only for this, with or without the
   daemon, and nothing in the Desktop before Sync) are
   pages the tray serves on `127.0.0.1`, on a random port, under a random path, and opens in the
   browser; the identity's approval returns there.

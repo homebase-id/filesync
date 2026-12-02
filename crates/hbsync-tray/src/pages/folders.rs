@@ -108,19 +108,11 @@ impl Server {
         let synced = config.desktop(identity);
         let (path, action) = match synced {
             Some(root) => {
-                // Its folder's name as the drive has it (a rename made elsewhere shown); not
-                // there yet, the name it is to have.
+                // Its folder's name as the drive has it (a rename made elsewhere shown); while
+                // it isn't there (just added), the one its next sync gives it.
                 let seen = folders::desktops_seen(&self.paths, identity, &root.folder);
-                let name = seen
-                    .ok()
-                    .and_then(|s| s.before.flatten())
-                    .unwrap_or_default();
-                let rename = format!(
-                    "<form method=post action=\"{}\"><label class=check>Its folder in Desktops \
-                     on your Homebase:</label>{}<button class=secondary>Rename</button></form>",
-                    self.pages.url("folders/rename"),
-                    name_field(&name, true)
-                );
+                let name = seen.ok().and_then(|s| s.before.flatten().or(s.naming));
+                let rename = rename_form(&self.pages.url("folders/rename"), name.as_deref());
                 let stop = self.button("folders/remove", Own::Desktop, "", "Stop syncing", true);
                 (Some(root.folder.clone()), format!("{rename}{stop}"))
             }
@@ -298,6 +290,23 @@ fn added((taken, set_aside): (Taken, Option<folders::Unusable>), what: &str) -> 
     }
 }
 
+/// The synced Desktop's folder on the drive, by `name`, to rename (posted to `url`); with no
+/// name known (its folder isn't on the drive now, and none waits to be given), where it shows.
+fn rename_form(url: &str, name: Option<&str>) -> String {
+    let label = "<label class=check>Its folder in Desktops on your Homebase:</label>";
+    match name {
+        Some(name) => format!(
+            "<form method=post action=\"{url}\">{label}{}\
+             <button class=secondary>Rename</button></form>",
+            name_field(name, true)
+        ),
+        None => format!(
+            "{label}{}",
+            small("Its name shows here once it has synced.")
+        ),
+    }
+}
+
 /// How the Desktop synced here before syncs again: with its folder from before, `name`d.
 fn again_form(name: Option<&str>) -> String {
     let name = name.map_or(" ".into(), |n| format!(", {}, ", escape(n)));
@@ -424,6 +433,20 @@ mod tests {
         assert!(joins.contains("name=join value=new checked"), "{joins}");
         assert!(joins.contains(&format!("value={}", other.0)), "{joins}");
         assert!(joins.contains("Old &lt;laptop&gt;"), "escaped: {joins}");
+
+        // Synced: its folder's name to rename; none known, no empty box to rename from.
+        let named = rename_form("/rename", Some("Old <laptop>"));
+        assert!(named.contains("value=\"Old &lt;laptop&gt;\""), "{named}");
+        assert!(
+            named.contains("action=\"/rename\"") && named.contains("Rename"),
+            "{named}"
+        );
+        let unknown = rename_form("/rename", None);
+        assert!(unknown.contains("once it has synced"), "{unknown}");
+        assert!(
+            !unknown.contains("input") && !unknown.contains("Rename"),
+            "{unknown}"
+        );
 
         let again = again_form(Some("Laptop"));
         assert!(again.contains("from before, Laptop, again"), "{again}");
