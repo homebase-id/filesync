@@ -170,9 +170,6 @@ struct App {
     /// A stop found at the watcher's first look is told; not after restarting into an update
     /// ([`hbsync_app::install::RESTARTED`]).
     tell_stopped: bool,
-    /// Restarted into an update: the folders refused at the first look at a running daemon
-    /// were told by the tray before, and aren't told again.
-    told_before: bool,
 }
 
 /// What the tray shows now, to change only what changed.
@@ -229,7 +226,6 @@ impl App {
             decorated: None,
             decorated_shares: None,
             tell_stopped: !hbsync_app::install::restarted(),
-            told_before: hbsync_app::install::restarted(),
         })
     }
 
@@ -449,7 +445,13 @@ impl App {
                     );
                     return true;
                 }
-                return self.restart_into_update();
+                if self.restart_into_update() {
+                    // Nothing to restart into after all (its package removed since).
+                    let gone = "The new version is no longer on this computer.";
+                    os::notify("Restart".into(), gone.into());
+                    return true;
+                }
+                return false;
             }
             Action::StartSyncing => {
                 if let Err(e) = control::clear_stopped(&self.paths) {
@@ -489,9 +491,8 @@ impl App {
         // Told only once shown: one held back (a notification of its kind a moment ago) is
         // told at the next look.
         let refused = refused_untold(next, &mut self.told_denied);
-        let told = matches!(next, Daemon::Running(_)) && std::mem::take(&mut self.told_before);
         for (kind, lacks_key, body, folders) in refused_notices(&refused) {
-            if told || self.notify_once(kind, "Log in again", body) {
+            if self.notify_once(kind, "Log in again", body) {
                 let told = folders.into_iter().map(|path| (path, lacks_key));
                 self.told_denied.extend(told);
             }
@@ -519,10 +520,10 @@ impl App {
         let Some((exe, _)) = self.updated.clone() else {
             return true;
         };
-        // Gone since it was found (the package removed): this tray stays, and the watcher
-        // looks for another.
+        // Gone since it was found (its package removed): this tray stays. (Asked at every
+        // look while so: not worth a line in the log each time.)
         if !exe.is_file() {
-            tracing::warn!("{} is no longer there: not restarting", exe.display());
+            tracing::debug!("{} is no longer there: not restarting", exe.display());
             return true;
         }
         tracing::info!("replaced by an update: restarting into it");

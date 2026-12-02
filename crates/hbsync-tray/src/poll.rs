@@ -93,8 +93,9 @@ struct Watcher {
     /// Restarted a daemon of another version once (after an update).
     restarted: bool,
     /// The program that replaced this one on disk ([`crate::os::replacement`]): once found,
-    /// it stays; until then, looked for once a minute. Found at the last look: since then.
+    /// it stays; until then, looked for once a minute.
     replaced: Option<PathBuf>,
+    /// The last look for it: the one that found it, once found (since when it is replaced).
     replaced_looked: Option<Instant>,
     /// The daemon's status comes as it changes ([`Watcher::watch`]).
     watching: bool,
@@ -114,10 +115,6 @@ impl Watcher {
     ) {
         let mut poke = Poke::Look;
         loop {
-            // Gone again (its package removed): looked for anew.
-            if self.replaced.as_ref().is_some_and(|exe| !exe.is_file()) {
-                self.replaced = None;
-            }
             if self.replaced.is_none()
                 && self
                     .replaced_looked

@@ -1264,8 +1264,8 @@ finish; no emptying of Recently deleted: the new tray's restart of the daemon en
 under way), the daemon answers and isn't being started, no login waits for the browser, no
 notification is on its way, and the tray wasn't used in the last ten minutes (a pick in its
 menu, one of its pages asked for: a restart ends the server the pages' forms post to and what
-a pick started). A tray restarted so doesn't tell again what the one before told (a stop,
-the folders refused then). With no tray running, the daemon runs the old program until it is
+a pick started). A tray restarted so doesn't tell a stop again, and tells a folder refused
+then once more (as any tray that starts). With no tray running, the daemon runs the old program until it is
 started again (#553). A package's programs are started by their links in `/usr/bin`, which
 last across package versions.
 
