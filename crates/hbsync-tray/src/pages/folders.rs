@@ -108,7 +108,8 @@ impl Server {
         let synced = config.desktop(identity);
         let (path, action) = match synced {
             Some(root) => {
-                // Its folder's name as the drive has it (a rename made elsewhere shown).
+                // Its folder's name as the drive has it (a rename made elsewhere shown); just
+                // added, the name asked for.
                 let seen = folders::desktops_seen(&self.paths, identity, &root.folder);
                 let name = seen
                     .ok()

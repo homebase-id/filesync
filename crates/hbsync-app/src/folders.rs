@@ -11,7 +11,7 @@ pub use hbsync_engine::valid_desktop_name;
 pub use hbsync_state::Unusable;
 #[cfg(feature = "testkit")]
 pub use hbsync_state::put_desktops;
-use hbsync_state::{FolderKind, StateError};
+use hbsync_state::{FolderKind, FolderRow, StateError};
 use hbsync_types::{NodeId, Role};
 
 use crate::config::ConfigLock;
@@ -390,7 +390,7 @@ pub fn desktop(
     }
     let db = paths.account_db(identity);
     let at = match AccountReader::open(&db, identity)? {
-        Some(mut account) => desktop_at(&mut account, path)?,
+        Some(mut account) => desktop_at(&mut account, path)?.map(|f| f.top),
         None => None,
     };
     let top = match at {
@@ -409,14 +409,12 @@ pub fn checked_desktop_name(name: &str) -> Result<String, String> {
     valid_desktop_name(name).ok_or_else(|| format!("{name:?} can't name a folder on your Homebase"))
 }
 
-/// The folder in Desktops of the Desktop the account's DB has synced at `path` on this device
-/// (found by its path alone: nothing in the folder is read, as macOS asks before the Desktop
-/// is), if any.
-fn desktop_at(db: &mut AccountReader, path: &Path) -> Result<Option<NodeId>, StateError> {
+/// The Desktop the account's DB has synced at `path` on this device (found by its path alone:
+/// nothing in the folder is read, as macOS asks before the Desktop is), if any: its `top` is
+/// its folder in Desktops.
+fn desktop_at(db: &mut AccountReader, path: &Path) -> Result<Option<FolderRow>, StateError> {
     let found = db.folder_at(path)?;
-    Ok(found
-        .filter(|f| f.kind == Some(FolderKind::Desktop))
-        .map(|f| f.top))
+    Ok(found.filter(|f| f.kind == Some(FolderKind::Desktop)))
 }
 
 /// What `identity`'s DB knows of the Desktops, read only (its daemon may be writing it), for
@@ -424,7 +422,8 @@ fn desktop_at(db: &mut AccountReader, path: &Path) -> Result<Option<NodeId>, Sta
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct DesktopsSeen {
     /// Synced here before ([`desktop`] takes its folder again): the name that folder has on the
-    /// drive (`None`: not there now; it comes back at its next sync).
+    /// drive; where it isn't there now (just added: its first sync makes it; or gone: it comes
+    /// back at its next sync), the name it is to have there (`None`: none set either).
     pub before: Option<Option<String>>,
     /// The folders in Desktops on the drive (the computers' Desktops), by name.
     pub listed: Vec<(NodeId, String)>,
@@ -440,7 +439,10 @@ pub fn desktops_seen(
         return Ok(DesktopsSeen::default());
     };
     let before = match desktop_at(&mut db, path)? {
-        Some(top) => Some(db.name_of(top)?),
+        Some(folder) => Some(match db.name_of(folder.top)? {
+            Some(name) => Some(name),
+            None => db.desktop_name(folder.id)?,
+        }),
         None => None,
     };
     Ok(DesktopsSeen {
@@ -772,8 +774,12 @@ mod tests {
             Some(computer.as_deref().unwrap_or("Computer"))
         );
 
-        // Known from before by its path alone (its folder not on the drive yet: never synced).
-        assert_eq!(desktops_seen(&paths, &a, &desk)?.before, Some(None));
+        // Known from before by its path alone. Its folder isn't on the drive yet (never
+        // synced): the name it is to have there, as the folders page shows one just added.
+        assert_eq!(
+            desktops_seen(&paths, &a, &desk)?.before,
+            Some(Some("Work laptop".into()))
+        );
         assert_eq!(desktops_seen(&paths, &a, &other)?.before, None);
 
         remove(&paths, &desk)?;

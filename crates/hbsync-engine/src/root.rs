@@ -641,6 +641,13 @@ impl AccountReader {
         self.db.read(|s| Ok(s.get_mirror(node)?.map(|m| m.name)))
     }
 
+    /// The name the Desktop synced as `folder` is to have on the drive ([`keys::DESKTOP_NAME`]),
+    /// once one is set: before its first sync has made its folder there too.
+    pub fn desktop_name(&mut self, folder: i64) -> Result<Option<String>, StateError> {
+        self.db
+            .read_folder(folder, |s| s.get_kv(keys::DESKTOP_NAME))
+    }
+
     /// The newest `limit` entries of `folder`'s recently synced list.
     pub fn recent_synced(&mut self, folder: i64, limit: usize) -> Result<Vec<Synced>, StateError> {
         self.db.read_folder(folder, |s| s.recent_synced(limit))
