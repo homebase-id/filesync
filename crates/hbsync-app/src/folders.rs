@@ -11,7 +11,7 @@ pub use hbsync_engine::valid_desktop_name;
 pub use hbsync_state::Unusable;
 #[cfg(feature = "testkit")]
 pub use hbsync_state::put_desktops;
-use hbsync_state::{FolderKind, StateError};
+use hbsync_state::{FolderKind, FolderRow, StateError};
 use hbsync_types::{NodeId, Role};
 
 use crate::config::ConfigLock;
@@ -390,7 +390,7 @@ pub fn desktop(
     }
     let db = paths.account_db(identity);
     let at = match AccountReader::open(&db, identity)? {
-        Some(mut account) => desktop_at(&mut account, path)?,
+        Some(mut account) => desktop_at(&mut account, path)?.map(|f| f.top),
         None => None,
     };
     let top = match at {
@@ -409,14 +409,12 @@ pub fn checked_desktop_name(name: &str) -> Result<String, String> {
     valid_desktop_name(name).ok_or_else(|| format!("{name:?} can't name a folder on your Homebase"))
 }
 
-/// The folder in Desktops of the Desktop the account's DB has synced at `path` on this device
-/// (found by its path alone: nothing in the folder is read, as macOS asks before the Desktop
-/// is), if any.
-fn desktop_at(db: &mut AccountReader, path: &Path) -> Result<Option<NodeId>, StateError> {
+/// The Desktop the account's DB has synced at `path` on this device (found by its path alone:
+/// nothing in the folder is read, as macOS asks before the Desktop is), if any: its `top` is
+/// its folder in Desktops.
+fn desktop_at(db: &mut AccountReader, path: &Path) -> Result<Option<FolderRow>, StateError> {
     let found = db.folder_at(path)?;
-    Ok(found
-        .filter(|f| f.kind == Some(FolderKind::Desktop))
-        .map(|f| f.top))
+    Ok(found.filter(|f| f.kind == Some(FolderKind::Desktop)))
 }
 
 /// What `identity`'s DB knows of the Desktops, read only (its daemon may be writing it), for
@@ -426,6 +424,10 @@ pub struct DesktopsSeen {
     /// Synced here before ([`desktop`] takes its folder again): the name that folder has on the
     /// drive (`None`: not there now; it comes back at its next sync).
     pub before: Option<Option<String>>,
+    /// The name its next sync gives that folder (just added, or renamed here, and not synced
+    /// since): what to show for one not on the drive yet. As asked for: where another folder
+    /// in Desktops has the name, the drive numbers it.
+    pub naming: Option<String>,
     /// The folders in Desktops on the drive (the computers' Desktops), by name.
     pub listed: Vec<(NodeId, String)>,
 }
@@ -439,12 +441,18 @@ pub fn desktops_seen(
     let Some(mut db) = AccountReader::open(&paths.account_db(identity), identity)? else {
         return Ok(DesktopsSeen::default());
     };
-    let before = match desktop_at(&mut db, path)? {
-        Some(top) => Some(db.name_of(top)?),
-        None => None,
+    let (before, naming) = match desktop_at(&mut db, path)? {
+        // The name to give first: a sync landing between the two reads gives the drive's
+        // name, which is shown over a name that just stopped waiting.
+        Some(folder) => {
+            let naming = db.desktop_naming(folder.id)?;
+            (Some(db.name_of(folder.top)?), naming)
+        }
+        None => (None, None),
     };
     Ok(DesktopsSeen {
         before,
+        naming,
         listed: db.desktops()?,
     })
 }
@@ -772,8 +780,11 @@ mod tests {
             Some(computer.as_deref().unwrap_or("Computer"))
         );
 
-        // Known from before by its path alone (its folder not on the drive yet: never synced).
-        assert_eq!(desktops_seen(&paths, &a, &desk)?.before, Some(None));
+        // Known from before by its path alone (its folder not on the drive yet: never synced),
+        // with the name its first sync gives it, for the folders page to show meanwhile.
+        let seen = desktops_seen(&paths, &a, &desk)?;
+        assert_eq!(seen.before, Some(None));
+        assert_eq!(seen.naming.as_deref(), Some("Work laptop"));
         assert_eq!(desktops_seen(&paths, &a, &other)?.before, None);
 
         remove(&paths, &desk)?;
@@ -817,6 +828,20 @@ mod tests {
         );
         let seen = desktops_seen(&paths, &c, &desk)?;
         assert_eq!(seen.before, Some(Some("Old pc ".into())));
+        assert_eq!(seen.naming, None, "named so already");
+        // Renamed here, not synced since: the new name waits, the drive's is as it was.
+        assert!(
+            add(
+                &paths,
+                &Root::desktop(&c, &desk, joined),
+                Some("New pc"),
+                false
+            )?
+            .named
+        );
+        let seen = desktops_seen(&paths, &c, &desk)?;
+        assert_eq!(seen.before, Some(Some("Old pc ".into())));
+        assert_eq!(seen.naming.as_deref(), Some("New pc"));
         assert_eq!(seen.listed, [(joined, "Old pc ".into())]);
         Ok(())
     }

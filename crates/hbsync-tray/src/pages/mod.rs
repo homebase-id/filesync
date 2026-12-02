@@ -405,10 +405,11 @@ mod tests {
         Ok(())
     }
 
-    /// The Desktop synced is shown with its folder's name on the drive to change and Stop
-    /// syncing; renamed from the page as `hbsync add desktop --name` renames it (a name the
-    /// drive won't take refused, the name it has there already nothing to do), with no daemon
-    /// running it is named so at its start.
+    /// The Desktop synced is shown with its folder's name on the drive to change (the name its
+    /// first sync gives it, until that has made the folder there) and Stop syncing; renamed
+    /// from the page as `hbsync add desktop --name` renames it (a name the drive won't take
+    /// refused, the name it has there already nothing to do), with no daemon running it is
+    /// named so at its start.
     #[test]
     fn the_desktop_is_renamed_from_the_folders_page() -> R {
         let dir = tempfile::tempdir()?;
@@ -425,6 +426,10 @@ mod tests {
         let top = hbsync_types::NodeId::new();
         add(hbsync_app::Root::desktop(&a, &desk, top), Some("Laptop"))
             .map_err(|e| e.to_string())?;
+        // Just added, its folder not on the drive yet: the name its first sync gives it, not
+        // an empty box.
+        let page = request(&pages.url("folders"), "GET", "")?;
+        assert!(page.contains("value=\"Laptop\""), "{page}");
         // Renamed on another computer, as the drive has it.
         hbsync_app::folders::put_desktops(&paths.account_db(&a), &[(top, "Old laptop")])?;
 

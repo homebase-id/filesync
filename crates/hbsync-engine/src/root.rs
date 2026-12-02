@@ -641,6 +641,17 @@ impl AccountReader {
         self.db.read(|s| Ok(s.get_mirror(node)?.map(|m| m.name)))
     }
 
+    /// The name the Desktop synced as `folder` is still to be given on the drive: its
+    /// [`keys::DESKTOP_NAME`] while its folder there hasn't got it ([`keys::DESKTOP_NAMED`]
+    /// says another, or none: just added, or renamed here), which its next sync gives it.
+    pub fn desktop_naming(&mut self, folder: i64) -> Result<Option<String>, StateError> {
+        self.db.read_folder(folder, |s| {
+            let name = s.get_kv(keys::DESKTOP_NAME)?;
+            let named = s.get_kv(keys::DESKTOP_NAMED)?;
+            Ok(name.filter(|name| named.as_ref() != Some(name)))
+        })
+    }
+
     /// The newest `limit` entries of `folder`'s recently synced list.
     pub fn recent_synced(&mut self, folder: i64, limit: usize) -> Result<Vec<Synced>, StateError> {
         self.db.read_folder(folder, |s| s.recent_synced(limit))
