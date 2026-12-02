@@ -323,19 +323,17 @@ fn a_folder_made_before_a_crash_and_withdrawn_since_goes_up_as_the_members_own()
     b.sync()?;
     assert_eq!(b.tree_text(""), ["L/"]);
     let theirs = common::header_named(&server, "a");
-    a.remote.share(theirs.file_id)?;
-    server.lock().map_err(|_| "poisoned")?.tick();
+    share_to_read(&a, &server, "a")?;
     let remote = Box::new(b.remote.clone());
     b.restart_with(remote, |c| {
-        c.exec.hooks.crash_at = Some(hbsync_engine::exec::CrashPoint::AfterPlaced)
+        c.exec.hooks.crash_at = Some(CrashPoint::AfterPlaced)
     })?;
     assert!(b.sync().is_err(), "it dies once the folder is made");
     assert!(b.root.join("L/a").is_dir());
     a.remote.withdraw(theirs.file_id)?;
     server.lock().map_err(|_| "poisoned")?.tick();
 
-    let remote = Box::new(b.remote.clone());
-    b.restart_with(remote, |c| c.exec.hooks.crash_at = None)?;
+    b.restart()?;
     let report = b.sync()?;
     assert_eq!(report.ops_done, 1, "one create");
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -343,13 +341,11 @@ fn a_folder_made_before_a_crash_and_withdrawn_since_goes_up_as_the_members_own()
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     nothing_moved_out(&out)?;
     // Two folders `a` on the sharer's drive: its own, as it was, and the member's new one.
-    let named_a: Vec<hbsync_remote::RemoteHeader> = {
+    {
         let s = server.lock().map_err(|_| "poisoned")?;
-        let is_a = |h: &&hbsync_remote::RemoteHeader| matches!(&h.body, hbsync_remote::RemoteBody::Live { content, .. } if content.name == "a");
-        s.live().filter(is_a).cloned().collect()
-    };
-    assert_eq!(named_a.len(), 2, "{named_a:?}");
-    assert!(named_a.contains(&theirs), "the sharer's is as it was");
+        assert_eq!(s.live_names(), ["L", "a", "a"]);
+        assert!(s.live().any(|h| *h == theirs), "the sharer's is as it was");
+    }
     a.sync()?;
     assert_eq!(a.tree_text(""), ["L/", "L/a (conflict 1)/", "L/a/"]);
     b.sync()?;

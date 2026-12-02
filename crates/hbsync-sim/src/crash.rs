@@ -13,7 +13,7 @@ use hbsync_types::{NodeId, NodeState, Tags};
 
 use crate::Sim;
 use crate::exec::Outcome;
-use crate::model::client::{rekey_client, verdict};
+use crate::model::client::verdict;
 use crate::model::server::time;
 
 impl Sim {
@@ -91,8 +91,8 @@ impl Sim {
             }
             // A folder is made in place, then the crash, before its tags are written. Only one
             // synced before has the engine's write-ahead record, on the version its read before
-            // the write gives (`MkdirRead::record`). One without is a folder the next sync's
-            // scan doesn't know ([`Sim::recover_unrecorded`]).
+            // the write gives (`MkdirRead::record`). One without a record waits for the next
+            // plan ([`Sim::recover_unrecorded`]).
             Some(op @ Op::LocalMkdir { node, .. }) => {
                 let client = &self.clients[c];
                 let synced_before = client.base.contains(node);
@@ -333,31 +333,20 @@ impl Sim {
                 // An item new to this client (a first download, a folder made again after a
                 // local delete) moved or changed since it was put in place: the scan found it
                 // as a new item, and recovery doesn't take it for the node.
-                self.found_as_new(c, node);
+                // What the user did to the item (a move, a change) made it another.
+                self.make_new(c, node);
             }
         }
         settled
     }
 
-    /// Client `c`'s item of `node` is one its scan found as new, and nothing takes it for the
-    /// node: it is a new item, with an id of its own.
-    fn found_as_new(&mut self, c: usize, node: NodeId) {
-        let new = self.ids.fresh();
-        rekey_client(&mut self.clients[c], node, new);
-        self.retrack(c, node, new);
-        // The node has no item here any more. Where it was synced here, its removal from the
-        // drive is the user's, as a delete's: what they did to the item (a move, a change) made
-        // it another, and it lives on as the new one.
-        self.user_removed(c, node);
-        self.note(|_| format!("recover c{c}: {node:?}'s item is a new one, {new:?}"));
-    }
-
     /// What client `c`'s next sync does with the folders it made whose commit a crash lost
-    /// with no record ([`Sim::crash`]): its scan finds each as a folder it doesn't know, and
-    /// only adoption makes that the drive's node again (the engine's `adopt`): where the drive
-    /// as the client reads it now (`remote`) has the node at the folder's place, and the client
-    /// no base of it. Anywhere else (the node renamed, moved, removed or no longer shared with
-    /// it meanwhile, or the folder moved here) the folder is a new item.
+    /// with no record ([`Sim::crash`]: never synced here, or with no version to record on):
+    /// its scan finds each as a folder it doesn't know, and only adoption makes that the
+    /// drive's node again (the engine's `adopt`): where the drive as the client reads it now
+    /// (`remote`) has the node at the folder's place, and the client no base of it. Anywhere
+    /// else (the node renamed, moved, removed or no longer shared with it meanwhile, or the
+    /// folder moved here) the folder is a new item.
     pub(crate) fn recover_unrecorded(&mut self, c: usize, remote: &Tree) {
         let place = |s: &NodeState| (s.parent, name_key(&s.name));
         for node in std::mem::take(&mut self.clients[c].unrecorded) {
@@ -368,7 +357,7 @@ impl Sim {
             let adopted = !client.base.contains(node)
                 && (remote.get(node)).is_some_and(|there| place(there) == place(here));
             if !adopted {
-                self.found_as_new(c, node);
+                self.make_new(c, node);
             }
         }
     }
