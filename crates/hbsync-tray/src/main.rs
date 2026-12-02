@@ -147,6 +147,9 @@ struct App {
     start_at_login: bool,
     /// The program that replaced this one on disk ([`os::replacement`]), once seen.
     updated: Option<PathBuf>,
+    /// When this tray first heard of it: it restarts into it by itself once the update has
+    /// settled and nothing is cut off ([`model::restarts_itself`]).
+    updated_at: Option<Instant>,
     /// Set by Restart: the program to run in this one's place once the loop ends.
     restart: Option<PathBuf>,
     shown: Shown,
@@ -210,6 +213,7 @@ impl App {
             // Asked from a thread (the MSIX startup task takes a moment): Event::StartAtLogin.
             start_at_login: false,
             updated: None,
+            updated_at: None,
             restart: None,
             shown: Shown::default(),
             notified: HashMap::new(),
@@ -301,6 +305,15 @@ impl App {
                 self.updated = updated;
                 self.daemon = daemon;
                 self.recent = recent;
+                if self.updated.is_some() {
+                    let seen = *self.updated_at.get_or_insert_with(Instant::now);
+                    let busy = self.pages.busy().is_some();
+                    let asked = self.pages.asked();
+                    if model::restarts_itself(&self.daemon, seen.elapsed(), busy, asked) {
+                        tracing::info!("replaced by an update, nothing to cut off: restarting");
+                        return self.restart_into_update();
+                    }
+                }
             }
             Event::Menu(id) => {
                 if let Some(action) = self.shown.actions.get(&id).cloned() {
@@ -418,12 +431,7 @@ impl App {
                     );
                     return true;
                 }
-                // The daemon goes on; the new tray restarts it if it's of another build.
-                if let Some(exe) = self.updated.clone() {
-                    self.tray = None;
-                    self.restart = Some(exe);
-                    return false;
-                }
+                return self.restart_into_update();
             }
             Action::StartSyncing => {
                 if let Err(e) = control::clear_stopped(&self.paths) {
@@ -483,6 +491,18 @@ impl App {
         self.notified.insert(kind, Instant::now());
         os::notify(summary.into(), body);
         true
+    }
+
+    /// Ends this tray for the program that replaced it on disk, which is run in its place once
+    /// the loop ends: false, to end it (true with none to run). The daemon goes on; the new
+    /// tray restarts it if it's of another build.
+    fn restart_into_update(&mut self) -> bool {
+        let Some(exe) = self.updated.clone() else {
+            return true;
+        };
+        self.tray = None;
+        self.restart = Some(exe);
+        false
     }
 
     /// Brings the icon, tooltip and menu up to date, changing only what changed.
