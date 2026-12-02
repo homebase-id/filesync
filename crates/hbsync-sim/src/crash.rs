@@ -19,8 +19,9 @@ use crate::model::server::time;
 impl Sim {
     /// Client `c` dies during its next step ([`Event::Crash`]): a download it fetched, or a
     /// folder synced before (the engine's write-ahead record), is put in place and its commit
-    /// lost; a delete is moved aside, or, aside already, unlinked part way and its commit lost;
-    /// anything else isn't started.
+    /// lost; a folder with no record is made too, for the next plan to say whose it is
+    /// ([`Sim::recover_unrecorded`]); a delete is moved aside, or, aside already, unlinked
+    /// part way and its commit lost; anything else isn't started.
     ///
     /// [`Event::Crash`]: crate::Event::Crash
     pub(crate) fn crash(&mut self, c: usize) {
@@ -347,6 +348,11 @@ impl Sim {
     /// (`remote`) has the node at the folder's place, and the client no base of it. Anywhere
     /// else (the node renamed, moved, removed or no longer shared with it meanwhile, or the
     /// folder moved here) the folder is a new item.
+    ///
+    /// Not modelled: the engine's adoption pairs the folder with any folder of that name the
+    /// drive has at its place, not only the node it was made for (the node renamed, say, and
+    /// another folder made under its old name): the simulator keeps both there, the new item
+    /// under a conflict name, as it does a user's own new folder beside the drive's.
     pub(crate) fn recover_unrecorded(&mut self, c: usize, remote: &Tree) {
         let place = |s: &NodeState| (s.parent, name_key(&s.name));
         for node in std::mem::take(&mut self.clients[c].unrecorded) {
@@ -566,6 +572,12 @@ mod tests {
             sim.clients[0].local.contains(node),
             "made in place all the same"
         );
+        // The next sync's scan finds a folder it doesn't know, and adoption never pairs one
+        // with a node this client has a base of: a new item, though the drive has the node
+        // at its place.
+        sim.plan(0);
+        assert!(!sim.clients[0].local.contains(node));
+        assert_eq!(sim.local_paths(0), ["d"]);
         // Never synced: made in place, without a record.
         let mut sim = Sim::new(1);
         let node = sim.ids.fresh();
