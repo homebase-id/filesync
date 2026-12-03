@@ -1533,16 +1533,17 @@ impl FakeRemote {
         let written = match held.ask {
             Ask::Create(meta) => {
                 // A node of the id is there already, and the member doesn't read it (its
-                // share alone taken back since it was sent): the owner's server refuses
-                // the new file, and the adapter finds none of theirs to call it there
-                // already (**[verified]** live: `recipientIdentityReturnedBadRequest`, its
-                // `Fatal`). One the member reads, live or in their Recently deleted, is
-                // there already ([`FakeServer::create_by`]).
+                // share alone taken back since it was sent): the owner's server takes the
+                // new file for a change of that one, which isn't the sender's, and refuses
+                // it as access denied; the adapter finds none of theirs to call it there
+                // already, and answers as for any write the share doesn't give
+                // (**[verified]** live 2026-12-03: 403 "Sender does not match original
+                // sender", `recipientIdentityReturnedAccessDenied`, the adapter's
+                // `ReadOnly`; a bad request up to then). One the member reads, live or in
+                // their Recently deleted, is there already ([`FakeServer::create_by`]).
                 let unseen = |file_id| !server.shared_live(file_id);
                 if server.file_id_of(meta.node).is_some_and(unseen) {
-                    return Err(RemoteError::Fatal(
-                        "the owner's server didn't take the change".into(),
-                    ));
+                    return Err(RemoteError::read_only("the owner"));
                 }
                 let written = replay(held.bytes, |upload| {
                     server.create_by(writer, &meta, upload, held.shared_as)

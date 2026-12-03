@@ -947,6 +947,18 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   - *Both edit one file at the same moment.* The member's send is refused for its version
     (their server answers its server 400), the member keeps its bytes as a conflict copy
     and sends that as a new file: both sides held both files 5.4 s after.
+- **A new file under an id theirs has, unread.** Their server looks a new file up by its
+  `globalTransitId`, then by its `uniqueId`, and takes one it finds for a change of that
+  file (**[verified]** odin-core 5a7f9ff72 `PeerFileWriter.StoreNormalFileLongTermAsync`,
+  `SentFileChanges.ContextForChangeAsync`, read by True-zero). Where that file isn't the
+  sender's (the owner's own, another member's), or is deleted, it answers 403, told as
+  `recipientIdentityReturnedAccessDenied`, as any write the share doesn't give: no code
+  says the id was taken, and the bytes have gone up by then (**[verified]** live
+  2026-12-03, a folder under the id of an owner's folder not shared: "Sender does not match
+  original sender", one send). Where it is the sender's own earlier file, unchanged since
+  and with no share rows left, the send may land as a write over it (**[inferred]**, not
+  traced to the end). The client gives the item an id of its own after such a refusal and
+  sends it once more (sync semantics §13).
 - **A new file that is there already.** A node found on their drive where a new one was
   sent is that send's only by its `globalTransitId`. With another's, an earlier send of the
   node landed (one from before a restart, or one this run stopped waiting for), and their

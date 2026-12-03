@@ -389,6 +389,28 @@ impl Executor<'_> {
         Ok((job, Ctx::Upload))
     }
 
+    /// A new item of `node` was refused as read-only where this identity adds (`why`): it
+    /// gets an id of its own and goes up once more, at the next plan (§13, #550). An item can
+    /// carry the id of a node of theirs this identity no longer reads: adopted by its place
+    /// with no base recorded yet, or sent with its answer lost, and the share taken back
+    /// since. Their server takes a new file under such an id for a change of that file, and
+    /// refuses it as access denied, as it does a file added where the share gives no write
+    /// (**[verified]** live 2026-12-03: 403 "Sender does not match original sender",
+    /// `recipientIdentityReturnedAccessDenied`; odin-core `SentFileChanges`). Nothing tells
+    /// the two apart, so: once an item ([`Executor::with_sent_again`]), the picture read
+    /// again first (where the folder turned read-only meanwhile, the next plan moves the item
+    /// out and sends nothing). Refused again, it is refused as any write is.
+    fn sent_under_an_id_of_its_own(&mut self, node: NodeId, why: String) -> Step {
+        let own = NodeId::new();
+        match self.detach(node, own)? {
+            Outcome::Settled => {}
+            other => return Ok(other),
+        }
+        self.sent_again.insert(own);
+        self.report.news.behind = true;
+        Ok(Outcome::stale(why))
+    }
+
     /// Records what a job did: `job` is the one that ran, given back by the pool.
     pub(super) fn commit(&mut self, ctx: Ctx, job: Job, result: JobResult) -> Step {
         // Refused for the drive's state (a version moved on, a node id taken, a file gone), or
@@ -495,6 +517,17 @@ impl Executor<'_> {
                     .write(|s| s.account().set_writable(file_id, false))?;
                 self.report.news.behind = true;
                 Ok(Outcome::stale(why))
+            }
+            // A new item refused so, in a folder the store says this identity adds to: the
+            // id it goes up under may be one the drive holds where this identity doesn't
+            // read it, which their server refuses as a change of a file that isn't the
+            // sender's ([`Executor::sent_under_an_id_of_its_own`]).
+            (_, job, JobResult::Failed(JobError::Remote(RemoteError::ReadOnly(why))))
+                if self.folder.writes
+                    && job.file_id().is_none()
+                    && !self.sent_again.contains(&job.node()) =>
+            {
+                self.sent_under_an_id_of_its_own(job.node(), why)
             }
             (_, _, JobResult::Failed(JobError::Remote(e))) => Ok(remote_outcome(e)),
             // A file hashed on send that can't be read (locked, a bad sector): a file not

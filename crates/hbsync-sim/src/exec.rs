@@ -27,7 +27,7 @@ use hbsync_types::{
 use crate::Sim;
 use crate::action::NAMES;
 use crate::model::client::{Client, SeenRemoved, keeps_in, rekey_client, rekey_marks, verdict};
-use crate::model::server::{ServerNode, time};
+use crate::model::server::{Server, ServerNode, time};
 use crate::oracle::{PlanSeen, Planned, What, view_with};
 use crate::outbox::{Held, Write};
 
@@ -2031,6 +2031,18 @@ impl Sim {
                 if self.server.live.contains_key(&node) {
                     return Outcome::Landed; // 4105: another device brought it back
                 }
+                // A member's, under the id of a node of theirs it doesn't read (adopted with no
+                // base yet, or sent with its answer lost, and the share taken back since):
+                // their server refuses the new file as a write the share doesn't give, and
+                // the item gets an id of its own, to go up at the next plan (the executor's
+                // `sent_under_an_id_of_its_own`, §13).
+                let theirs_unread = |whole: &Server| whole.node(node).is_some();
+                if self.whole.as_ref().is_some_and(theirs_unread)
+                    && !self.server.removed.contains_key(&node)
+                {
+                    let new_node = self.ids.fresh();
+                    return self.execute(c, &Op::LocalDetach { node, new_node });
+                }
                 // In Recently deleted: restored at its file id (an edit wins over the delete),
                 // unless it holds a version this client never had: that one stays, and this
                 // version becomes a new item (as the executor detaches it).
@@ -3965,11 +3977,7 @@ impl Sim {
 
 /// Puts `write` of `node` on `server` as a write there, at a new version: where it is the
 /// write's.
-fn apply_write(
-    server: &mut crate::model::server::Server,
-    node: NodeId,
-    write: &Write,
-) -> RemoteRef {
+fn apply_write(server: &mut Server, node: NodeId, write: &Write) -> RemoteRef {
     match write {
         Write::Create { state } => server.put(node, state.clone()),
         Write::Update { state, .. } => {

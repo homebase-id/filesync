@@ -106,6 +106,10 @@ pub(crate) struct Executor<'a> {
     /// The sync's writes to another identity's drive that are on their way there, this
     /// run's and its earlier ones' ([`Executor::with_on_their_way`]).
     on_their_way: OnTheirWay,
+    /// The items a create refused as read-only got an id of their own for, by that id
+    /// ([`Executor::sent_under_an_id_of_its_own`]): one of them refused again isn't given
+    /// another.
+    sent_again: HashSet<NodeId>,
     /// The sync root, written only through it.
     disk: Disk<'a>,
     /// Where what moved out of a read-only folder is told (§13), whatever the run's end
@@ -241,6 +245,7 @@ impl<'a> Executor<'a> {
             parents: HashMap::new(),
             refusals: Refusals::default(),
             on_their_way: OnTheirWay::default(),
+            sent_again: HashSet::new(),
             disk: Disk::new(folder, &cfg.hooks),
             moved_out: None,
         }
@@ -301,6 +306,12 @@ impl<'a> Executor<'a> {
         self
     }
 
+    /// With the items this engine gave an id of their own after a refused create, so far.
+    pub(crate) fn with_sent_again(mut self, earlier: HashSet<NodeId>) -> Self {
+        self.sent_again = earlier;
+        self
+    }
+
     /// Whether `op` puts its node into a folder whose own write to the drive is on its way
     /// there, or was held, in this sync ([`OnTheirWay`]): made in it, or moved into it (a
     /// change of a node that is in it already goes up: its folder's write isn't in its way).
@@ -320,6 +331,7 @@ impl<'a> Executor<'a> {
     pub(crate) fn run(mut self, ops: Vec<Op>) -> Result<ExecReport, StateError> {
         self.run_ops(ops)?;
         self.report.on_their_way = self.on_their_way;
+        self.report.sent_again = self.sent_again;
         Ok(self.report)
     }
 

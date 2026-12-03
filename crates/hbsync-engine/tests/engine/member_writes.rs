@@ -353,6 +353,61 @@ fn a_folder_made_before_a_crash_and_withdrawn_since_goes_up_as_the_members_own()
     nothing_moved_out(&out)
 }
 
+/// As above, but the member's next sync gets as far as adoption before it dies too: the
+/// folder on its disk is the sharer's node again, by its place, with no base of it recorded
+/// yet (adoption hands over the id in a transaction of its own). The sharer withdraws the
+/// folder's share then. The member's next plan has a folder under the sharer's node's id and
+/// nothing of it on the drive: it sends a create, which their server refuses (the id is a
+/// file's that isn't the sender's). The folder gets an id of its own for that, and goes up
+/// at the next sync as the member's own new folder, beside the sharer's (#550: it waited
+/// for good).
+#[test]
+fn a_folder_adopted_and_withdrawn_before_its_base_goes_up_as_the_members_own() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    fs::create_dir_all(a.root.join("L/a"))?;
+    a.sync()?;
+    share_to_edit(&a, &server, "L")?;
+    let (mut b, out) = writing_member(&server, "b")?;
+    b.sync()?;
+    let theirs = common::header_named(&server, "a");
+    share_to_read(&a, &server, "a")?;
+    let remote = Box::new(b.remote.clone());
+    b.restart_with(remote, |c| {
+        c.exec.hooks.crash_at = Some(CrashPoint::AfterPlaced)
+    })?;
+    assert!(b.sync().is_err(), "it dies once the folder is made");
+    // The next sync, as far as adoption, and no further.
+    b.restart()?;
+    b.engine.scan_local()?;
+    let folder = b.engine.config().folder.clone();
+    assert_eq!(hbsync_engine::adopt::adopt(b.engine.db(), &folder)?, 1);
+    b.restart()?;
+    a.remote.withdraw(theirs.file_id)?;
+    server.lock().map_err(|_| "poisoned")?.tick();
+
+    // Refused under the sharer's node's id, once; then up under its own.
+    let report = b.sync()?;
+    let left = format!("{:?}", report.skipped);
+    assert_eq!(left.matches("Stale(").count(), 1, "{left}");
+    assert!(report.refused.is_empty() && report.failed.is_empty());
+    let report = b.sync()?;
+    assert_eq!(report.ops_done, 1, "one create");
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    nothing_moved_out(&out)?;
+    {
+        let s = server.lock().map_err(|_| "poisoned")?;
+        assert_eq!(s.live_names(), ["L", "a", "a"]);
+        assert!(s.live().any(|h| *h == theirs), "the sharer's is as it was");
+    }
+    a.sync()?;
+    assert_eq!(a.tree_text(""), ["L/", "L/a (conflict 1)/", "L/a/"]);
+    b.sync()?;
+    assert_eq!(b.tree_text(""), ["L/", "L/a (conflict 1)/"]);
+    nothing_moved_out(&out)
+}
+
 /// A file edited by both in a folder shared for editing: the sharer's version keeps the
 /// file, and the member's becomes a conflict copy beside it, on both sides. A move between
 /// two folders shared for editing reaches the sharer.
@@ -909,12 +964,14 @@ fn an_edit_on_its_way_through_a_restart_lands_once() -> R {
 
 /// A new file of the member's that went up while its client was away (on its way through a
 /// restart: no base of it here), and whose share alone its owner took back before the member
-/// heard of it: the member reads none of it, and makes it again. Their server refuses that,
-/// once: told, and not sent again at the next sync (against a fake that called it there
-/// already, it was sent eight times a sync, for good; Homebase refuses it, **[verified]**
-/// live). The file stays here; theirs is as it was.
+/// heard of it: the member reads none of it, and makes it again, under the id theirs has.
+/// Their server refuses that as a write the share doesn't give (**[verified]** live
+/// 2026-12-03, access denied; a bad request up to then, told once and the file left waiting
+/// for good, #550). The file gets an id of its own and goes up at the next sync as the
+/// member's new file, beside theirs, which is as it was: nothing waits, nothing is sent
+/// twice after that.
 #[test]
-fn a_new_file_made_again_where_its_share_was_taken_back_is_refused_once() -> R {
+fn a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one() -> R {
     let server = server();
     let mut a = Client::new(&server, "a")?;
     a.write("d/keep.txt", "k")?;
@@ -930,30 +987,50 @@ fn a_new_file_made_again_where_its_share_was_taken_back_is_refused_once() -> R {
     b.remote = b.remote.sharing_token();
     b.restart()?;
     assert_eq!(b.remote.deliver().len(), 1);
-    a.remote
-        .withdraw(common::header_named(&server, "new.txt").file_id)?;
+    let theirs = common::header_named(&server, "new.txt");
+    a.remote.withdraw(theirs.file_id)?;
     server.lock().map_err(|_| "poisoned")?.tick();
 
     b.engine.scan_local()?;
-    let before = b.remote.faults().requests;
+    // Refused, once: the create, a look for theirs, the feed read again.
+    let requests = |b: &Client| b.remote.faults().requests;
+    let before = requests(&b);
     let report = b.engine.sync("2026-10-08", true)?;
     let left = format!("{:?}", report.skipped);
-    assert_eq!(left.matches("Refused(").count(), 1, "{left}");
-    assert!(
-        b.remote.faults().requests - before <= 3,
-        "{} requests",
-        b.remote.faults().requests - before
-    );
-    // The next sync sends nothing of it: the feed's read alone.
-    let before = b.remote.faults().requests;
+    assert_eq!(left.matches("Stale(").count(), 1, "{left}");
+    assert!(report.refused.is_empty() && report.failed.is_empty());
+    assert!(requests(&b) - before <= 3, "{}", requests(&b) - before);
+    // Under its own id: the feed's read and the create.
+    let before = requests(&b);
     let report = b.engine.sync("2026-10-08", true)?;
-    assert_eq!(b.remote.faults().requests - before, 1);
-    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
-    assert_eq!(b.read("d/new.txt")?, b"made by the member");
+    assert_eq!(report.ops_done, 1, "{:?}", report.skipped);
+    assert_eq!(requests(&b) - before, 2);
+    // And nothing more: the feed's read alone.
+    let before = requests(&b);
+    let report = b.engine.sync("2026-10-08", true)?;
+    assert_eq!((report.ops_done, report.pending), (0, 0));
+    assert_eq!(requests(&b) - before, 1);
     nothing_moved_out(&out)?;
+    // Both on their drive: theirs as it was, and the member's beside it.
+    assert!(
+        server
+            .lock()
+            .map_err(|_| "poisoned")?
+            .live()
+            .any(|h| *h == theirs),
+        "theirs is as it was"
+    );
     a.sync()?;
-    assert_eq!(a.read("d/new.txt")?, b"made by the member");
-    Ok(())
+    let both = [
+        "d/",
+        "d/keep.txt = k",
+        "d/new (conflict 1).txt = made by the member",
+        "d/new.txt = made by the member",
+    ];
+    assert_eq!(a.tree_text(""), both);
+    b.sync()?;
+    assert_eq!(b.tree_text(""), [both[0], both[1], both[2]]);
+    nothing_moved_out(&out)
 }
 
 /// The owner `a` shares what is named `name` on its drive with the member, for reading.
