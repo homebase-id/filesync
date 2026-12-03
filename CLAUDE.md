@@ -44,7 +44,13 @@ share is read every 5 min meanwhile. That the app lacks the permission to read (
 others share is told by the server's `missingPermissionKey`, which needs odin-core v0.1.997
 or newer (PR #2164): a server without it answers a 403 without a
 code, which this client takes for the sharer's refusal (wrong words, nothing lost): don't
-release the client to an identity before its server has it. Layer 6 has started with filters (`hbsync-local/src/filter.rs`,
+release the client to an identity before its server has it. A member's change to a shared
+file sends the key header the owner's server says the file has (`storedKeyHeaderSealed` in
+the header a member reads), which needs odin-core with PR #2255 there (open 2026-12-03, its
+version to name here once released; filesync #558): a server without it says nothing, and a
+change to a file the member added is refused every time (**[verified]** live for the
+refusal, on 0.51.0's first try): don't release the client before the servers have it.
+Layer 6 has started with filters (`hbsync-local/src/filter.rs`,
 sync semantics §10): built-in junk, and per-device ignore rules in `.hbsync/ignore` (gitignore
 syntax, picked up a second after an edit, within a minute without a watcher); an ignored item
 is kept on its device only.
