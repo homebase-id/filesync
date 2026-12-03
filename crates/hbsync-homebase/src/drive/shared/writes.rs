@@ -9,7 +9,7 @@
 //! socket ([`crate::sends`]). A write waits for that word, and looks at their file itself
 //! where none comes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -59,9 +59,6 @@ const ASK_AGAIN: Duration = Duration::from_secs(60);
 pub(super) struct Writes {
     /// Their drive's write-only public key, asked for once: a new file's key is sealed to it.
     point: Mutex<Option<Point>>,
-    /// The files (by global transit id) whose key their server holds sealed to their drive
-    /// still: ones added from here, and ones it said so of. A change to one is sent sealed.
-    sealed: Mutex<HashSet<Uuid>>,
     /// The writes sent whose end isn't known yet, by node: asked again, each is looked for
     /// before it is sent a second time.
     on_their_way: Mutex<HashMap<NodeId, OnItsWay>>,
@@ -405,64 +402,62 @@ impl PeerRemote {
         let own = self.sender();
         let path = self.by_gtid(global_transit_id);
         let mut sending = Sending::of(payload, &key)?;
-        // A header alone may go twice: with the key kept, and where their server holds it
-        // sealed to their drive still, sealed (or the other way round). Bytes are read once:
-        // they go again at the engine's next try.
-        for _ in 0..2 {
-            let sealed = self.writes.is_sealed(global_transit_id);
-            let key_header = match sealed {
-                true => key.sealed_to(&self.their_point()?).map_err(remote_error)?,
-                false => key.kept(),
-            };
-            let transfer_iv = sealed::strong().map_err(remote_error)?;
-            let instructions = wire::member_update_instructions(
-                &transfer_iv,
-                sending.as_ref().map(|s| &s.descriptor),
-                self.owner(),
-            );
-            let metadata =
-                wire::member_update(meta, version, own.key(), &transfer_iv, &key, key_header);
-            let form = Multipart::new(
-                Uuid::new_v4().simple().to_string(),
-                parts(&instructions, metadata, sending.as_mut(), &key),
-            );
-            let queued: Queued = own
-                .upload(UploadMethod::Patch, &path, form)
-                .map_err(|e| self.send_error(e))?;
-            let content = sending.as_ref().map(|s| finish(&s.plain).0);
-            let sent = queued.sent(self.owner(), global_transit_id)?;
-            let seen = std::cell::Cell::new(None);
-            let theirs = || {
-                let now = self.their_header(file_id)?.file_metadata.version_tag;
-                seen.set(Some(now));
-                Ok(Some(VersionTag(now)).filter(|now| now.0 == sent.version))
-            };
-            match self.became(sent, theirs)? {
-                // (A change lands as the version its answer gave: a word without one says
-                // no other.)
-                Became::Told(told) => {
-                    self.writes.ended(meta.node);
-                    let version = told.unwrap_or(VersionTag(sent.version));
-                    return Ok(written(file_id, version, None, content));
-                }
-                Became::Seen(version) => {
-                    self.writes.ended(meta.node);
-                    return Ok(written(file_id, version, None, content));
-                }
-                Became::OnItsWay => {
-                    return Err(self.waits(sent, meta, Some(version), content, bytes));
-                }
-                // Their file is at another version than the one written over: that, unheard,
-                // is why it wasn't taken (or it was, and changed again since).
-                Became::NotTaken if seen.get().is_some_and(|now| now != version.0) => {
-                    return Err(RemoteError::VersionMismatch);
-                }
-                // (Unheard, it may have been the key header too.)
-                Became::NotTaken => self.other_key_header(global_transit_id, sealed),
+        // The key header their server takes is the one it holds: sealed to their drive still
+        // (a new one sealed to it), or locked by a device of theirs (the key kept).
+        let sealed = header.key_sealed_to_their_drive();
+        let key_header = match sealed {
+            true => key.sealed_to(&self.their_point()?).map_err(remote_error)?,
+            false => key.kept(),
+        };
+        let transfer_iv = sealed::strong().map_err(remote_error)?;
+        let instructions = wire::member_update_instructions(
+            &transfer_iv,
+            sending.as_ref().map(|s| &s.descriptor),
+            self.owner(),
+        );
+        let metadata =
+            wire::member_update(meta, version, own.key(), &transfer_iv, &key, key_header);
+        let form = Multipart::new(
+            Uuid::new_v4().simple().to_string(),
+            parts(&instructions, metadata, sending.as_mut(), &key),
+        );
+        let queued: Queued = own
+            .upload(UploadMethod::Patch, &path, form)
+            .map_err(|e| self.send_error(e))?;
+        let content = sending.as_ref().map(|s| finish(&s.plain).0);
+        let sent = queued.sent(self.owner(), global_transit_id)?;
+        let seen = std::cell::Cell::new(None);
+        let theirs = || {
+            let now = self.their_header(file_id)?.file_metadata.version_tag;
+            seen.set(Some(now));
+            Ok(Some(VersionTag(now)).filter(|now| now.0 == sent.version))
+        };
+        match self.became(sent, theirs)? {
+            // (A change lands as the version its answer gave: a word without one says
+            // no other.)
+            Became::Told(told) => {
+                self.writes.ended(meta.node);
+                let version = told.unwrap_or(VersionTag(sent.version));
+                return Ok(written(file_id, version, None, content));
             }
-            if bytes {
-                break;
+            Became::Seen(version) => {
+                self.writes.ended(meta.node);
+                return Ok(written(file_id, version, None, content));
             }
+            Became::OnItsWay => {
+                return Err(self.waits(sent, meta, Some(version), content, bytes));
+            }
+            // Their file is at another version than the one written over: that, unheard,
+            // is why it wasn't taken (or it was, and changed again since).
+            Became::NotTaken if seen.get().is_some_and(|now| now != version.0) => {
+                return Err(RemoteError::VersionMismatch);
+            }
+            // Its key header, then, though it was the one their server asked for: one sealed
+            // to a key their drive no longer has (**[verified]** odin-core
+            // `OutboxWorkerBase`), which is asked for again; or the file's key was locked or
+            // sealed since its header was read. The engine's next try reads both anew.
+            Became::NotTaken if sealed => self.forget_their_point(),
+            Became::NotTaken => {}
         }
         Err(RemoteError::Transient(format!(
             "{}'s server didn't take a change to file {file_id:?}: sent again",
@@ -545,8 +540,6 @@ impl PeerRemote {
             .map_err(|e| self.send_error(e))?;
         let content = sending.as_ref().map(|s| finish(&s.plain).0);
         let sent = queued.sent(self.owner(), global_transit_id)?;
-        // Sealed to their drive until a device of theirs locks its key with the drive's.
-        self.writes.set_sealed(global_transit_id, true);
         let (theirs, landed) = match self.became(sent, || self.their_node(meta.node)) {
             Ok(Became::Seen(theirs)) => (Some(theirs), None),
             // No word carries the new file's id.
@@ -571,7 +564,7 @@ impl PeerRemote {
             Some(theirs) => self.added(theirs, sent, landed, meta, (content, bytes)),
             None => {
                 self.writes.ended(meta.node);
-                self.other_key_header(global_transit_id, true);
+                self.forget_their_point();
                 Err(RemoteError::Transient(format!(
                     "{}'s server didn't take a new file: sent again",
                     self.owner()
@@ -631,15 +624,10 @@ impl PeerRemote {
         sends.wait(sent.global_transit_id, sent.version, Duration::ZERO)
     }
 
-    /// Their server refused a key header sent `sealed` or not: the next of the file goes the
-    /// other way. One sealed may also have been sealed to a key their drive no longer has
-    /// (the same refusal, **[verified]** odin-core `OutboxWorkerBase`): the key is asked for
-    /// again.
-    fn other_key_header(&self, global_transit_id: Uuid, sealed: bool) {
-        self.writes.set_sealed(global_transit_id, !sealed);
-        if sealed {
-            *locked(&self.writes.point) = None;
-        }
+    /// Their drive's write-only key is asked for again at the next key sealed to it: their
+    /// server refused one sealed to this one, which their drive may no longer have.
+    fn forget_their_point(&self) {
+        *locked(&self.writes.point) = None;
     }
 
     /// The socket's last word on a send, as what became of it; a refusal as the trait's error.
@@ -816,18 +804,6 @@ impl Writes {
 
     fn ended(&self, node: NodeId) {
         locked(&self.on_their_way).remove(&node);
-    }
-
-    fn is_sealed(&self, global_transit_id: Uuid) -> bool {
-        locked(&self.sealed).contains(&global_transit_id)
-    }
-
-    fn set_sealed(&self, global_transit_id: Uuid, sealed: bool) {
-        let mut files = locked(&self.sealed);
-        match sealed {
-            true => files.insert(global_transit_id),
-            false => files.remove(&global_transit_id),
-        };
     }
 }
 
@@ -1304,22 +1280,6 @@ mod tests {
             removal(read(asked, true, Some(RemoteBody::Deleted)), asked, true),
             Err(RemoteError::Deleted)
         ));
-    }
-
-    /// A file's key header is sent sealed once their server refused it kept, and kept again
-    /// once it refused it sealed, which also asks for their drive's key anew.
-    #[test]
-    fn a_refused_key_header_goes_the_other_way() -> std::result::Result<(), HomebaseError> {
-        let sam = sam()?;
-        let file = Uuid::from_u128(5);
-        let point = Point::from_jwk(crate::drive::share_keys::tests::WRITE_ONLY_JWK)?;
-        *locked(&sam.writes.point) = Some(point);
-        assert!(!sam.writes.is_sealed(file));
-        sam.other_key_header(file, false);
-        assert!(sam.writes.is_sealed(file) && locked(&sam.writes.point).is_some());
-        sam.other_key_header(file, true);
-        assert!(!sam.writes.is_sealed(file) && locked(&sam.writes.point).is_none());
-        Ok(())
     }
 
     /// This identity's server's refusal of a send for want of the permission (a 403 with the

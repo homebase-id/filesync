@@ -61,6 +61,10 @@ pub struct FileHeader {
     /// read is one the node lacks: given again, or not there to withdraw).
     #[serde(default, deserialize_with = "share_rows")]
     pub shares: Option<Vec<ShareRow>>,
+    /// To a member, whether their server holds the file's key sealed to their drive still
+    /// ([`FileHeader::key_sealed_to_their_drive`]). Not told of this identity's own files.
+    #[serde(default, deserialize_with = "lenient")]
+    pub stored_key_header_sealed: Option<bool>,
 }
 
 /// A header's `shares`, each row read on its own: one that doesn't read (not an object, say)
@@ -765,6 +769,16 @@ impl FileHeader {
         Fed::of(node, meta.version_tag, meta.updated, meta.version_updated)
     }
 
+    /// Whether their server holds a shared file's key sealed to their drive still: what a
+    /// member added, until a device of theirs locks its key with the drive's (this client's
+    /// does when it writes the file). A member's change to it takes a new key header sealed
+    /// so; to any other, the file's key kept: their server refuses the other one. The key
+    /// header a member reads is `share` either way, so their server says it
+    /// (`storedKeyHeaderSealed`, odin-core PR #2255; **[verified]** live 2026-12-03).
+    pub(crate) fn key_sealed_to_their_drive(&self) -> bool {
+        self.stored_key_header_sealed == Some(true)
+    }
+
     /// A live sync node in a folder that another identity than `own` (a domain, lower case:
     /// `markers::owner_of`) sent here: what a member of a shared folder added to it
     /// ([`HomebaseRemote::share_what_others_added`](super::HomebaseRemote)). The sender is
@@ -1346,6 +1360,38 @@ mod tests {
         header.file_state = "deleted".into();
         assert!(!header.needs_write_only_key());
         assert_eq!(to_remote(header, SHARED)?.body, RemoteBody::Deleted);
+        Ok(())
+    }
+
+    /// Whether a shared file's key is sealed to their drive still is their server's word
+    /// (`storedKeyHeaderSealed`, #558): a member's change to it is sealed where it says so,
+    /// and keeps the key where it says not, or says nothing (this identity's own files), or
+    /// something that isn't a yes or no, which leaves the header readable.
+    #[test]
+    fn a_shared_files_key_is_sealed_where_their_server_says_so() -> R {
+        let header = |told: Option<Value>| -> serde_json::Result<FileHeader> {
+            let mut header = json!({
+                "fileId": Uuid::from_u128(20), "fileState": "active",
+                "fileMetadata": { "isEncrypted": true, "versionTag": Uuid::from_u128(21),
+                                  "appData": { "content": "" } },
+                "sharedSecretEncryptedKeyHeader": {
+                    "encryptionVersion": 1, "type": "share", "iv": "", "encryptedAesKey": "",
+                },
+            });
+            if let Some(told) = told {
+                header["storedKeyHeaderSealed"] = told;
+            }
+            serde_json::from_value(header)
+        };
+        assert!(header(Some(json!(true)))?.key_sealed_to_their_drive());
+        for told in [
+            Some(json!(false)),
+            None,
+            Some(Value::Null),
+            Some(json!("yes")),
+        ] {
+            assert!(!header(told)?.key_sealed_to_their_drive());
+        }
         Ok(())
     }
 

@@ -853,15 +853,24 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
 - **Its key header.** The file keeps its key. Where their server holds that key locked with
   the drive's (`zkDrive`), the member sends the new header IV alone: `{type: "share", iv,
   encryptedAesKey: ""}`. Where it holds it sealed to the drive still (a file a member added,
-  not yet taken in by a device of the owner's), that is refused, and the member sends it
-  sealed again: `{type: "sealed", iv, encryptedAesKey: ZkSeal v1 of iv ‖ key}`. A sealed one
-  over a `zkDrive` one is refused in turn, unless the file is the sender's own and nobody
-  else changed it since (**[verified]** odin-core `ZkDriveFiles.KeepFileKey`,
-  `AssertMayReplace`, and live both ways). A member can't see which it is (its own view of
-  the key header is always `share`): the client sends kept first, sealed for a file it added
-  itself in this run, and the other way after a refusal. A header alone goes twice by
-  itself; a change with bytes fails once (the bytes are read once) and is sent the other way
-  when the engine tries again.
+  not yet taken in by a device of the owner's: this client's does when it writes the file),
+  that is refused, and the member sends it sealed again: `{type: "sealed", iv,
+  encryptedAesKey: ZkSeal v1 of iv ‖ key}`. A sealed one over a `zkDrive` one is refused in
+  turn, unless the file is the sender's own and nobody else changed it since
+  (**[verified]** odin-core `ZkDriveFiles.KeepFileKey`, `AssertMayReplace`, and live both
+  ways). A member's own view of the key header is `share` either way, so their server says
+  which it is: `storedKeyHeaderSealed` at the top of the header a member reads, `true`
+  while the stored key header is sealed, `false` once it is locked, absent for anyone who
+  isn't reading through a share (odin-core PR #2255, filesync #558; **[verified]** live 2026-12-03:
+  no change refused, of a file the member added, of one the owner edited since, of the
+  owner's own). The
+  client sends what that says, from the header it reads before every change. A send refused
+  all the same (one sealed to a key the drive no longer has, or a key locked or sealed
+  between the read and the write) fails once: the drive's key is asked for again, and the
+  engine's next try reads the header anew. (Up to 0.51.0 the client guessed: kept first,
+  sealed for a file it had added in the daemon's run, and the other way after a refusal.
+  After a restart the first change to each file it had added before was refused, its bytes
+  sent twice.)
 - **A new file or folder**: `POST /api/v2/drives/{transient drive}/files` on this identity's
   own server, with `storageOptions.drive` the transient drive and `transitOptions:
   {recipients: [owner], isTransient: true, remoteTargetDrive: {alias, type}}`. Its descriptor
