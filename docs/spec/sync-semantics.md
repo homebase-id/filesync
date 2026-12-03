@@ -2013,17 +2013,22 @@ rules hold too:
   hands the id over in a transaction of its own; a crash, a stop or a page later), or one
   sent whose answer was lost, and the share taken back since. Their server takes a new file
   under such an id for a change of that file, which isn't the sender's, and answers as for
-  any write the share doesn't give (homebase-api-notes, "A new file that is there
-  already"): nothing tells the two apart. So the item gets an id of its own (the
+  any write the share doesn't give (homebase-api-notes, "A new file under an id theirs has,
+  unread"): nothing tells the two apart. So the item gets an id of its own (the
   executor's detach: durable, a parked one named back first, what is below it planned
   again), the feed is read, and the next plan sends it once more, or moves it out where
   the folder did turn read-only. Once an item, for as long as the daemon runs: refused
-  again, it is refused as any write is (told, sent once more after an hour). The cost: one
-  create sent for nothing where the folder was read-only after all and the feed hadn't
-  told. Before this the item waited for good, told as read-only (#550). Engine tests
-  `a_folder_adopted_and_withdrawn_before_its_base_goes_up_as_the_members_own` and
-  `a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one`, simulator
-  regression `a_folder_adopted_and_withdrawn_before_its_base_is_sent_as_the_members_own`.
+  again, it is refused as any write is (told, sent once more after an hour). Only a new
+  file their server was sent and refused counts (`RemoteError::NewRefused`): where the
+  share's rows say read-only, nothing is sent and no id changes. The cost, where their
+  server takes no new file though the rows say this identity adds (its circle lost the
+  right): two sends in the first hour where there was one, one an hour after that as
+  before, and one more after a restart of the daemon. Before this the item waited for
+  good, told as read-only (#550). Engine tests
+  `a_folder_adopted_and_withdrawn_before_its_base_goes_up_as_the_members_own`,
+  `a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one` and
+  `a_new_file_their_server_never_takes_is_sent_twice_and_no_more`, simulator regression
+  `a_folder_adopted_and_withdrawn_before_its_base_is_sent_as_the_members_own`.
   (All of this for a share's folder as it is today, the
   whole of what is shared seen from its top: a share synced into a part of a folder would
   show such an item elsewhere than at its top, and needs this looked at again.) A member's write is answered without the server's time of it; that needs no read

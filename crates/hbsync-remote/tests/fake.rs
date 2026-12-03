@@ -166,8 +166,7 @@ fn an_edit_of_other_bytes_isnt_the_write_on_its_way() -> R {
 /// A new file the member sent, its share alone taken back since: asked again by a client that
 /// remembers no send of it (one started again), it isn't there already for the member, which
 /// reads none of it: their server refuses the new file as a write the share doesn't give,
-/// and that is all the member is told (**[verified]** live, 2026-12-03:
-/// `recipientIdentityReturnedAccessDenied`, the adapter's `ReadOnly`; a bad request on
+/// and that is all the member is told ([`RemoteError::NewRefused`]; a bad request on
 /// 2026-11-27). Moved to their Recently deleted instead, the member reads it still: there
 /// already.
 #[test]
@@ -192,14 +191,14 @@ fn a_new_file_sent_again_whose_share_was_taken_back_is_refused() -> R {
     // remembered landed, and is no longer theirs to read.
     let refused = create_file(&member, &unshared, b"1");
     assert!(
-        matches!(refused, Err(RemoteError::ReadOnly(_))),
+        matches!(refused, Err(RemoteError::NewRefused(_))),
         "{refused:?}"
     );
     let again = member.sharing_token();
     for bytes in [&b"1"[..], b"2"] {
         let refused = create_file(&again, &unshared, bytes);
         assert!(
-            matches!(refused, Err(RemoteError::ReadOnly(_))),
+            matches!(refused, Err(RemoteError::NewRefused(_))),
             "{refused:?}"
         );
         let there = create_file(&again, &removed, bytes);

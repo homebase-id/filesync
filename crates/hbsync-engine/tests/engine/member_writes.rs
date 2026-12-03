@@ -306,41 +306,45 @@ fn what_a_member_makes_in_a_folder_shared_for_editing_reaches_the_sharer() -> R 
     Ok(())
 }
 
-/// The member's sync dies while it makes a folder of the sharer's for the first time (on its
-/// disk, the commit lost; never synced here, so no record of it is kept), and the sharer
-/// withdraws that folder's share before the member syncs again. The folder left on the
-/// member's disk is then one it doesn't know, and no node it reads is at its place: it goes
-/// up as the member's own new folder, into the folder it may add to. The sharer's folder is
-/// never written: the two stand side by side (#550).
-#[test]
-fn a_folder_made_before_a_crash_and_withdrawn_since_goes_up_as_the_members_own() -> R {
-    let server = server();
-    let mut a = Client::new(&server, "a")?;
+/// The sharer's `L`, shared for editing, with `L/a` in it shared for reading, and a member
+/// whose sync died making `L/a` for the first time: on its disk, the commit lost (never
+/// synced here, so no record of it is kept). The sharer, the member, where the member's
+/// items move out to, and the sharer's `a` as it is on the drive.
+fn a_folder_made_before_a_crash(server: &Server) -> Result<Crashed, Box<dyn std::error::Error>> {
+    let mut a = Client::new(server, "a")?;
     fs::create_dir_all(a.root.join("L/a"))?;
     a.sync()?;
-    share_to_edit(&a, &server, "L")?;
-    let (mut b, out) = writing_member(&server, "b")?;
+    share_to_edit(&a, server, "L")?;
+    let (mut b, out) = writing_member(server, "b")?;
     b.sync()?;
     assert_eq!(b.tree_text(""), ["L/"]);
-    let theirs = common::header_named(&server, "a");
-    share_to_read(&a, &server, "a")?;
+    let theirs = common::header_named(server, "a");
+    share_to_read(&a, server, "a")?;
     let remote = Box::new(b.remote.clone());
     b.restart_with(remote, |c| {
         c.exec.hooks.crash_at = Some(CrashPoint::AfterPlaced)
     })?;
     assert!(b.sync().is_err(), "it dies once the folder is made");
     assert!(b.root.join("L/a").is_dir());
-    a.remote.withdraw(theirs.file_id)?;
-    server.lock().map_err(|_| "poisoned")?.tick();
-
     b.restart()?;
-    let report = b.sync()?;
+    Ok((a, b, out, theirs))
+}
+
+type Crashed = (Client, Client, tempfile::TempDir, RemoteHeader);
+
+/// The member's folder went up as its own new one, into the folder it may add to: nothing
+/// refused or moved out. The sharer's folder was never written: the two stand side by side.
+fn the_folder_is_the_members_own(
+    server: &Server,
+    crashed: Crashed,
+    report: hbsync_engine::SyncReport,
+) -> R {
+    let (mut a, mut b, out, theirs) = crashed;
     assert_eq!(report.ops_done, 1, "one create");
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     nothing_moved_out(&out)?;
-    // Two folders `a` on the sharer's drive: its own, as it was, and the member's new one.
     {
         let s = server.lock().map_err(|_| "poisoned")?;
         assert_eq!(s.live_names(), ["L", "a", "a"]);
@@ -353,59 +357,46 @@ fn a_folder_made_before_a_crash_and_withdrawn_since_goes_up_as_the_members_own()
     nothing_moved_out(&out)
 }
 
+/// The member's sync dies while it makes a folder of the sharer's for the first time, and the
+/// sharer withdraws that folder's share before the member syncs again. The folder left on the
+/// member's disk is then one it doesn't know, and no node it reads is at its place: it goes
+/// up as the member's own new folder (#550).
+#[test]
+fn a_folder_made_before_a_crash_and_withdrawn_since_goes_up_as_the_members_own() -> R {
+    let server = server();
+    let mut crashed = a_folder_made_before_a_crash(&server)?;
+    crashed.0.remote.withdraw(crashed.3.file_id)?;
+    server.lock().map_err(|_| "poisoned")?.tick();
+    let report = crashed.1.sync()?;
+    the_folder_is_the_members_own(&server, crashed, report)
+}
+
 /// As above, but the member's next sync gets as far as adoption before it dies too: the
 /// folder on its disk is the sharer's node again, by its place, with no base of it recorded
-/// yet (adoption hands over the id in a transaction of its own). The sharer withdraws the
-/// folder's share then. The member's next plan has a folder under the sharer's node's id and
-/// nothing of it on the drive: it sends a create, which their server refuses (the id is a
-/// file's that isn't the sender's). The folder gets an id of its own for that, and goes up
-/// at the next sync as the member's own new folder, beside the sharer's (#550: it waited
-/// for good).
+/// yet (adoption hands the id over in a transaction of its own). The sharer withdraws the
+/// folder's share then. The member's next plan sends a new folder under the sharer's node's
+/// id, which their server refuses: the folder gets an id of its own for that, and goes up
+/// at the next sync (#550: it waited for good).
 #[test]
 fn a_folder_adopted_and_withdrawn_before_its_base_goes_up_as_the_members_own() -> R {
     let server = server();
-    let mut a = Client::new(&server, "a")?;
-    fs::create_dir_all(a.root.join("L/a"))?;
-    a.sync()?;
-    share_to_edit(&a, &server, "L")?;
-    let (mut b, out) = writing_member(&server, "b")?;
-    b.sync()?;
-    let theirs = common::header_named(&server, "a");
-    share_to_read(&a, &server, "a")?;
-    let remote = Box::new(b.remote.clone());
-    b.restart_with(remote, |c| {
-        c.exec.hooks.crash_at = Some(CrashPoint::AfterPlaced)
-    })?;
-    assert!(b.sync().is_err(), "it dies once the folder is made");
+    let mut crashed = a_folder_made_before_a_crash(&server)?;
     // The next sync, as far as adoption, and no further.
-    b.restart()?;
+    let b = &mut crashed.1;
     b.engine.scan_local()?;
     let folder = b.engine.config().folder.clone();
     assert_eq!(hbsync_engine::adopt::adopt(b.engine.db(), &folder)?, 1);
     b.restart()?;
-    a.remote.withdraw(theirs.file_id)?;
+    crashed.0.remote.withdraw(crashed.3.file_id)?;
     server.lock().map_err(|_| "poisoned")?.tick();
 
     // Refused under the sharer's node's id, once; then up under its own.
-    let report = b.sync()?;
+    let report = crashed.1.sync()?;
     let left = format!("{:?}", report.skipped);
     assert_eq!(left.matches("Stale(").count(), 1, "{left}");
     assert!(report.refused.is_empty() && report.failed.is_empty());
-    let report = b.sync()?;
-    assert_eq!(report.ops_done, 1, "one create");
-    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
-    nothing_moved_out(&out)?;
-    {
-        let s = server.lock().map_err(|_| "poisoned")?;
-        assert_eq!(s.live_names(), ["L", "a", "a"]);
-        assert!(s.live().any(|h| *h == theirs), "the sharer's is as it was");
-    }
-    a.sync()?;
-    assert_eq!(a.tree_text(""), ["L/", "L/a (conflict 1)/", "L/a/"]);
-    b.sync()?;
-    assert_eq!(b.tree_text(""), ["L/", "L/a (conflict 1)/"]);
-    nothing_moved_out(&out)
+    let report = crashed.1.sync()?;
+    the_folder_is_the_members_own(&server, crashed, report)
 }
 
 /// A file edited by both in a folder shared for editing: the sharer's version keeps the
@@ -1030,6 +1021,49 @@ fn a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one() -
     assert_eq!(a.tree_text(""), both);
     b.sync()?;
     assert_eq!(b.tree_text(""), [both[0], both[1], both[2]]);
+    nothing_moved_out(&out)
+}
+
+/// Their server takes no new file from the member though the share's rows say it adds (its
+/// circle lost the right: the rows don't tell). Refused, the file gets an id of its own and
+/// goes up once more; refused again, it is refused as any write is, and gets no other id:
+/// two sends, then none while the refusal holds. The file stays here.
+#[test]
+fn a_new_file_their_server_never_takes_is_sent_twice_and_no_more() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("d/keep.txt", "k")?;
+    a.sync()?;
+    share_to_edit(&a, &server, "d")?;
+    share_to_edit(&a, &server, "keep.txt")?;
+    let (mut b, out) = writing_member(&server, "b")?;
+    b.sync()?;
+
+    b.remote.faults().their_server_refuses = true;
+    b.write("d/new.txt", "the member's")?;
+    let node_of = |b: &mut Client| -> Result<_, Box<dyn std::error::Error>> {
+        let path = hbsync_platform::RelPath::new("d/new.txt")?;
+        Ok(b.engine.db().read(|s| s.local_node_at(&path))?)
+    };
+    b.engine.scan_local()?;
+    let first = node_of(&mut b)?.ok_or("no row")?;
+    let report = b.sync()?;
+    let left = format!("{:?}", report.skipped);
+    assert_eq!(left.matches("Stale(").count(), 1, "{left}");
+    let own = node_of(&mut b)?.ok_or("no row")?;
+    assert_ne!(own, first, "an id of its own");
+    // Again, under that id: refused as any write is, the id kept.
+    let report = b.sync()?;
+    let left = format!("{:?}", report.skipped);
+    assert_eq!(left.matches("Refused(").count(), 1, "{left}");
+    assert_eq!(node_of(&mut b)?, Some(own));
+    // And not sent while the refusal holds: the feed's read alone.
+    let before = b.remote.faults().requests;
+    let report = b.sync()?;
+    assert_eq!(b.remote.faults().requests - before, 1);
+    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    assert_eq!(node_of(&mut b)?, Some(own));
+    assert_eq!(b.read("d/new.txt")?, b"the member's");
     nothing_moved_out(&out)
 }
 

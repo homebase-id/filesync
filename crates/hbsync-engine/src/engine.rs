@@ -1483,7 +1483,7 @@ impl Engine {
         .with_full(self.drive.full())
         .with_refusals(refusals)
         .with_on_their_way(std::mem::take(&mut self.on_their_way))
-        .with_sent_again(std::mem::take(&mut self.sent_again))
+        .with_sent_again(&mut self.sent_again)
         .with_moved_out(&mut moved_out);
         self.refusals.running();
         let ran = exec.run(ops);
@@ -1491,7 +1491,6 @@ impl Engine {
         let exec = ran?;
         self.refusals.ran(exec.refused);
         self.on_their_way = exec.on_their_way;
-        self.sent_again = exec.sent_again;
         self.drive.absorb(exec.news);
         // What was done counts, and the folders it asks to look at are looked at, however
         // the run ended.

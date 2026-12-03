@@ -2031,10 +2031,8 @@ impl Sim {
                 if self.server.live.contains_key(&node) {
                     return Outcome::Landed; // 4105: another device brought it back
                 }
-                // A member's, under the id of a node of theirs it doesn't read (adopted with no
-                // base yet, or sent with its answer lost, and the share taken back since):
-                // their server refuses the new file as a write the share doesn't give, and
-                // the item gets an id of its own, to go up at the next plan (the executor's
+                // A member's, under the id of a node of theirs it doesn't read: their server
+                // refuses the new file, and the item gets an id of its own (the executor's
                 // `sent_under_an_id_of_its_own`, §13).
                 let theirs_unread = |whole: &Server| whole.node(node).is_some();
                 if self.whole.as_ref().is_some_and(theirs_unread)

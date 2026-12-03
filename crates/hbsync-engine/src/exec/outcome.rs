@@ -41,8 +41,6 @@ pub(crate) struct ExecReport {
     /// What the sync's runs so far left on its way there, for its next run
     /// ([`super::Executor::with_on_their_way`]).
     pub on_their_way: super::OnTheirWay,
-    /// The engine's [`Executor::with_sent_again`], with this run's.
-    pub sent_again: std::collections::HashSet<hbsync_types::NodeId>,
 }
 
 /// Why a run stopped before its plan was done.

@@ -560,9 +560,12 @@ impl PeerRemote {
                 | RemoteError::ReadOnly(_)
                 | RemoteError::VersionMismatch),
             ) => {
-                return Err(match self.their_node(meta.node)? {
-                    Some(_) => RemoteError::AlreadyExists,
-                    None => e,
+                return Err(match (self.their_node(meta.node)?, e) {
+                    (Some(_), _) => RemoteError::AlreadyExists,
+                    // Refused as a write the share doesn't give, which its rows gave:
+                    // maybe for the id (sync semantics §13).
+                    (None, RemoteError::ReadOnly(why)) => RemoteError::NewRefused(why),
+                    (None, e) => e,
                 });
             }
             Err(e) => return Err(e),
