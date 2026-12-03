@@ -282,6 +282,20 @@ enum Became<T> {
     NotTaken,
 }
 
+/// Their server's refusal `e` of a new file it was sent, with no node of its id there for this
+/// identity to read: [`RemoteError::NewRefused`], whichever way it refused (a write the share
+/// doesn't give, a bad request, another version than the one written over: a new file
+/// writes over none). Each is what it answers where the id is a file's of theirs this
+/// identity doesn't read, by whose that file is (homebase-api-notes, "A new file under an id
+/// theirs has, unread"); under another id the file may be taken.
+fn new_refused(e: RemoteError) -> RemoteError {
+    match e {
+        RemoteError::ReadOnly(why) | RemoteError::Fatal(why) => RemoteError::NewRefused(why),
+        RemoteError::VersionMismatch => RemoteError::NewRefused(e.to_string()),
+        e => e,
+    }
+}
+
 impl PeerRemote {
     /// Refuses a write where the app may not send to other identities: before anything is
     /// sent, as a send refused for it has uploaded its bytes for nothing.
@@ -490,7 +504,16 @@ impl PeerRemote {
             let pending = word.is_none() && self.pending(earlier.sent)?;
             match self.their_node(meta.node)? {
                 None if pending => return Err(self.on_its_way()),
-                None => self.writes.ended(meta.node),
+                None => {
+                    self.writes.ended(meta.node);
+                    // Their server's word came once this had stopped waiting for it, and
+                    // was a refusal: sent again as it was, it would be refused again.
+                    let refusal = (word.as_ref().filter(|word| !word.delivered()))
+                        .and_then(|word| self.told::<()>(word, earlier.sent).err());
+                    if let Some(e) = refusal {
+                        return Err(new_refused(e));
+                    }
+                }
                 Some(theirs) => {
                     let landed = landed(word.as_ref());
                     let sent = (earlier.content, bytes);
@@ -560,12 +583,9 @@ impl PeerRemote {
                 | RemoteError::ReadOnly(_)
                 | RemoteError::VersionMismatch),
             ) => {
-                return Err(match (self.their_node(meta.node)?, e) {
-                    (Some(_), _) => RemoteError::AlreadyExists,
-                    // Refused as a write the share doesn't give, which its rows gave:
-                    // maybe for the id (sync semantics §13).
-                    (None, RemoteError::ReadOnly(why)) => RemoteError::NewRefused(why),
-                    (None, e) => e,
+                return Err(match self.their_node(meta.node)? {
+                    Some(_) => RemoteError::AlreadyExists,
+                    None => new_refused(e),
                 });
             }
             Err(e) => return Err(e),
@@ -1323,6 +1343,28 @@ mod tests {
         sam.other_key_header(file, true);
         assert!(!sam.writes.is_sealed(file) && locked(&sam.writes.point).is_none());
         Ok(())
+    }
+
+    /// Their server's refusal of a new file it was sent, however it refused, is one that may
+    /// be about the file's id ([`new_refused`]): a write the share doesn't give, a bad
+    /// request, another version than the one written over. Anything else is what it was.
+    #[test]
+    fn a_new_files_refusal_may_be_about_its_id() {
+        for refusal in [
+            RemoteError::read_only("sam.invalid"),
+            RemoteError::Fatal("sam.invalid's server didn't take the change".into()),
+            RemoteError::VersionMismatch,
+        ] {
+            let told = new_refused(refusal);
+            assert!(matches!(told, RemoteError::NewRefused(_)), "{told:?}");
+        }
+        for other in [
+            RemoteError::AlreadyExists,
+            RemoteError::Transient("no route".into()),
+        ] {
+            let told = new_refused(other);
+            assert!(!matches!(told, RemoteError::NewRefused(_)), "{told:?}");
+        }
     }
 
     /// This identity's server's refusal of a send for want of the permission (a 403 with the

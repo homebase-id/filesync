@@ -1143,8 +1143,9 @@ pub struct Faults {
     /// sent either.
     pub on_their_way: bool,
     /// The owner's server refuses the member's change or removal of a file though its share
-    /// says "edit" ([`RemoteError::ReadOnly`]): its circle lost the right to write since the
-    /// share was written, which the share's rows don't tell (**[verified]** odin-core
+    /// says "edit" ([`RemoteError::ReadOnly`]), and a new file where the share says it adds
+    /// ([`RemoteError::NewRefused`]): its circle lost the right to write since the share was
+    /// written, which the share's rows don't tell (**[verified]** odin-core
     /// `DriveShareService.AssertCircleFitsAsync`: checked when the share is written only).
     pub their_server_refuses: bool,
     /// The member's app may not send to other identities (Homebase: it lacks the permission,
@@ -1538,9 +1539,13 @@ impl FakeRemote {
                 // ([`RemoteError::NewRefused`]; homebase-api-notes, "A new file under an id
                 // theirs has, unread"). One the member reads, live or in their Recently
                 // deleted, is there already ([`FakeServer::create_by`]).
+                // (A fault refuses one that would be new, as a change is refused.)
                 let unseen = |file_id| !server.shared_live(file_id);
-                let refuses = self.faults().their_server_refuses;
-                if refuses || server.file_id_of(meta.node).is_some_and(unseen) {
+                let refuses = match server.file_id_of(meta.node) {
+                    Some(there) => unseen(there),
+                    None => self.faults().their_server_refuses,
+                };
+                if refuses {
                     return Err(RemoteError::new_refused("the owner"));
                 }
                 let written = replay(held.bytes, |upload| {

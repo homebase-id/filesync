@@ -956,11 +956,11 @@ fn an_edit_on_its_way_through_a_restart_lands_once() -> R {
 /// A new file of the member's that went up while its client was away (on its way through a
 /// restart: no base of it here), and whose share alone its owner took back before the member
 /// heard of it: the member reads none of it, and makes it again, under the id theirs has.
-/// Their server refuses that as a write the share doesn't give (**[verified]** live
-/// 2026-12-03, access denied; a bad request up to then, told once and the file left waiting
-/// for good, #550). The file gets an id of its own and goes up at the next sync as the
-/// member's new file, beside theirs, which is as it was: nothing waits, nothing is sent
-/// twice after that.
+/// Their server refuses that (how, by what became of the file: homebase-api-notes, "A new
+/// file under an id theirs has, unread"; a bad request on 2026-11-27, told once and the file
+/// left waiting for good, #550). The file gets an id of its own and goes up at the next
+/// sync as the member's new file, beside theirs, which is as it was: nothing waits, nothing
+/// is sent twice after that.
 #[test]
 fn a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one() -> R {
     let server = server();

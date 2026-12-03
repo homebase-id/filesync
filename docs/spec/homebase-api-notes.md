@@ -951,14 +951,19 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   `globalTransitId`, then by its `uniqueId`, and takes one it finds for a change of that
   file (**[verified]** odin-core 5a7f9ff72 `PeerFileWriter.StoreNormalFileLongTermAsync`,
   `SentFileChanges.ContextForChangeAsync`, read by True-zero). Where that file isn't the
-  sender's (the owner's own, another member's), or is deleted, it answers 403, told as
+  sender's (the owner's own, another member's), it answers 403, told as
   `recipientIdentityReturnedAccessDenied`, as any write the share doesn't give: no code
   says the id was taken, and the bytes have gone up by then (**[verified]** live
   2026-12-03, a folder under the id of an owner's folder not shared: "Sender does not match
-  original sender", one send). Where it is the sender's own earlier file, unchanged since
-  and with no share rows left, the send may land as a write over it (**[inferred]**, not
-  traced to the end). The client gives the item an id of its own after such a refusal and
-  sends it once more (sync semantics §13).
+  original sender", one send). Read in that code and not tried live: the same 403 for a
+  tombstone that kept its `uniqueId` (the entry below saw a tombstone's node made again,
+  live on 2026-11-27, an earlier server); and where the file is the sender's own earlier
+  one, a version mismatch if someone changed it since, else a 403 where it has share rows,
+  or the send landing as a write over it where it has none (the entry below saw a bad
+  request there on 2026-11-27). So the client takes any refusal of a new file it sent, with
+  no node of the id there for it to read, as one that may be about the id
+  (`RemoteError::NewRefused`): the item gets an id of its own and goes up once more (sync
+  semantics §13).
 - **A new file that is there already.** A node found on their drive where a new one was
   sent is that send's only by its `globalTransitId`. With another's, an earlier send of the
   node landed (one from before a restart, or one this run stopped waiting for), and their

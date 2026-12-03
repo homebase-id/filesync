@@ -2031,16 +2031,6 @@ impl Sim {
                 if self.server.live.contains_key(&node) {
                     return Outcome::Landed; // 4105: another device brought it back
                 }
-                // A member's, under the id of a node of theirs it doesn't read: their server
-                // refuses the new file, and the item gets an id of its own (the executor's
-                // `sent_under_an_id_of_its_own`, §13).
-                let theirs_unread = |whole: &Server| whole.node(node).is_some();
-                if self.whole.as_ref().is_some_and(theirs_unread)
-                    && !self.server.removed.contains_key(&node)
-                {
-                    let new_node = self.ids.fresh();
-                    return self.execute(c, &Op::LocalDetach { node, new_node });
-                }
                 // In Recently deleted: restored at its file id (an edit wins over the delete),
                 // unless it holds a version this client never had: that one stays, and this
                 // version becomes a new item (as the executor detaches it).
@@ -2053,6 +2043,17 @@ impl Sim {
                 let client = &self.clients[c];
                 // The local node must still be there, as planned (the executor reads it).
                 if !client.local.contains(node) || !unchanged(client, node) {
+                    return Skip;
+                }
+                // A member's, under the id of a node of theirs it doesn't read: their server
+                // refuses the new file, and the item gets an id of its own (the executor's
+                // `sent_under_an_id_of_its_own`, §13). Nothing was written.
+                let theirs_unread = |whole: &Server| whole.node(node).is_some();
+                if self.whole.as_ref().is_some_and(theirs_unread)
+                    && !self.server.removed.contains_key(&node)
+                {
+                    let new_node = self.ids.fresh();
+                    self.execute(c, &Op::LocalDetach { node, new_node });
                     return Skip;
                 }
                 let content = match kind {
@@ -3858,7 +3859,11 @@ impl Sim {
         // judgement of what it wrote): what it may not write is a breach whether or not it
         // lands. (A new node the drive has by now, its plan made before it landed, is given
         // up there: no write.)
-        let exists = matches!(write, Write::Create { .. }) && self.server.node(node).is_some();
+        // (Nor is a new node under an id of theirs the member doesn't read: their server
+        // refuses that, `Op::RemoteCreate`'s.)
+        let theirs = |drive: &Server| drive.node(node).is_some();
+        let exists = matches!(write, Write::Create { .. })
+            && (theirs(&self.server) || self.whole.as_ref().is_some_and(theirs));
         if let Some(whole) = self.whole.as_ref().filter(|_| !exists) {
             let before = self.server.snapshot();
             let mut seen =

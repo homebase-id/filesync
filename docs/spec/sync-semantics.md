@@ -2012,18 +2012,21 @@ rules hold too:
   no longer reads: an item adopted by its place whose base wasn't recorded yet (adoption
   hands the id over in a transaction of its own; a crash, a stop or a page later), or one
   sent whose answer was lost, and the share taken back since. Their server takes a new file
-  under such an id for a change of that file, which isn't the sender's, and answers as for
-  any write the share doesn't give (homebase-api-notes, "A new file under an id theirs has,
-  unread"): nothing tells the two apart. So the item gets an id of its own (the
+  under such an id for a change of that file, and refuses it: as a write the share doesn't
+  give where the file isn't the sender's, in another way where it is (homebase-api-notes,
+  "A new file under an id theirs has, unread"). No answer says the id was taken, and the
+  first is the answer of a folder that turned read-only too. So the item gets an id of its own (the
   executor's detach: durable, a parked one named back first, what is below it planned
   again), the feed is read, and the next plan sends it once more, or moves it out where
-  the folder did turn read-only. Once an item, for as long as the daemon runs: refused
-  again, it is refused as any write is (told, sent once more after an hour). Only a new
-  file their server was sent and refused counts (`RemoteError::NewRefused`): where the
-  share's rows say read-only, nothing is sent and no id changes. The cost, where their
-  server takes no new file though the rows say this identity adds (its circle lost the
-  right): two sends in the first hour where there was one, one an hour after that as
-  before, and one more after a restart of the daemon. Before this the item waited for
+  the folder did turn read-only. Once an item, for as long as the folder's engine lives
+  (till the daemon restarts, or opens the folder anew: its ignore rules edited, the folder
+  of shares or the app's right to send changed): refused again, it is refused as any write
+  is (told, sent once more after an hour). Only a new file their server was sent and
+  refused counts (`RemoteError::NewRefused`): where the share's rows say read-only, nothing
+  is sent and no id changes. The cost, where their server takes no new file though the
+  rows say this identity adds (its circle lost the right): two sends in the first hour
+  where there was one, one an hour after that as before, and one more after each such
+  reopening. Before this the item waited for
   good, told as read-only (#550). Engine tests
   `a_folder_adopted_and_withdrawn_before_its_base_goes_up_as_the_members_own`,
   `a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one` and
