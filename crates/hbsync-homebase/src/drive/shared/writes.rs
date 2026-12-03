@@ -282,20 +282,6 @@ enum Became<T> {
     NotTaken,
 }
 
-/// Their server's refusal `e` of a new file it was sent, with no node of its id there for this
-/// identity to read: [`RemoteError::NewRefused`], whichever way it refused (a write the share
-/// doesn't give, a bad request, another version than the one written over: a new file
-/// writes over none). Each is what it answers where the id is a file's of theirs this
-/// identity doesn't read, by whose that file is (homebase-api-notes, "A new file under an id
-/// theirs has, unread"); under another id the file may be taken.
-fn new_refused(e: RemoteError) -> RemoteError {
-    match e {
-        RemoteError::ReadOnly(why) | RemoteError::Fatal(why) => RemoteError::NewRefused(why),
-        RemoteError::VersionMismatch => RemoteError::NewRefused(e.to_string()),
-        e => e,
-    }
-}
-
 impl PeerRemote {
     /// Refuses a write where the app may not send to other identities: before anything is
     /// sent, as a send refused for it has uploaded its bytes for nothing.
@@ -451,7 +437,7 @@ impl PeerRemote {
                 seen.set(Some(now));
                 Ok(Some(VersionTag(now)).filter(|now| now.0 == sent.version))
             };
-            match self.became(sent, theirs)? {
+            match self.became(sent, false, theirs)? {
                 // (A change lands as the version its answer gave: a word without one says
                 // no other.)
                 Became::Told(told) => {
@@ -502,16 +488,28 @@ impl PeerRemote {
         if let Some(earlier) = self.writes.earlier(meta, (bytes, known), None) {
             let word = self.heard(earlier.sent);
             let pending = word.is_none() && self.pending(earlier.sent)?;
-            match self.their_node(meta.node)? {
+            let theirs = match self.their_node(meta.node) {
+                Ok(theirs) => theirs,
+                // (The word is asked for again with the file: kept.)
+                Err(e) => {
+                    if let Some(word) = word {
+                        self.sender().sends().told(word);
+                    }
+                    return Err(e);
+                }
+            };
+            match theirs {
                 None if pending => return Err(self.on_its_way()),
                 None => {
                     self.writes.ended(meta.node);
                     // Their server's word came once this had stopped waiting for it, and
                     // was a refusal: sent again as it was, it would be refused again.
-                    let refusal = (word.as_ref().filter(|word| !word.delivered()))
-                        .and_then(|word| self.told::<()>(word, earlier.sent).err());
-                    if let Some(e) = refusal {
-                        return Err(new_refused(e));
+                    match (word.as_ref()).map(|word| self.told::<()>(word, earlier.sent, true)) {
+                        Some(Err(e)) => return Err(e),
+                        Some(Ok(Became::NotTaken)) => {
+                            self.other_key_header(earlier.sent.global_transit_id, true)
+                        }
+                        _ => {}
                     }
                 }
                 Some(theirs) => {
@@ -570,7 +568,7 @@ impl PeerRemote {
         let sent = queued.sent(self.owner(), global_transit_id)?;
         // Sealed to their drive until a device of theirs locks its key with the drive's.
         self.writes.set_sealed(global_transit_id, true);
-        let (theirs, landed) = match self.became(sent, || self.their_node(meta.node)) {
+        let (theirs, landed) = match self.became(sent, true, || self.their_node(meta.node)) {
             Ok(Became::Seen(theirs)) => (Some(theirs), None),
             // No word carries the new file's id.
             Ok(Became::Told(landed)) => (self.their_node(meta.node)?, landed),
@@ -578,14 +576,10 @@ impl PeerRemote {
             Ok(Became::NotTaken) => (None, None),
             // Their server refused it: where the node is there, an earlier send of it
             // landed (one from before a restart, or one this run stopped waiting for).
-            Err(
-                e @ (RemoteError::Fatal(_)
-                | RemoteError::ReadOnly(_)
-                | RemoteError::VersionMismatch),
-            ) => {
+            Err(e @ (RemoteError::Fatal(_) | RemoteError::NewRefused(_))) => {
                 return Err(match self.their_node(meta.node)? {
                     Some(_) => RemoteError::AlreadyExists,
-                    None => new_refused(e),
+                    None => e,
                 });
             }
             Err(e) => return Err(e),
@@ -628,11 +622,16 @@ impl PeerRemote {
     /// file now, if it is what was sent) looked at between the waits. After the last wait
     /// this identity's outbox is asked, and their file looked at after that: a write may land
     /// between the two.
-    fn became<T>(&self, sent: Sent, theirs: impl Fn() -> Result<Option<T>>) -> Result<Became<T>> {
+    fn became<T>(
+        &self,
+        sent: Sent,
+        new: bool,
+        theirs: impl Fn() -> Result<Option<T>>,
+    ) -> Result<Became<T>> {
         let sends = self.sender().sends();
         for (n, wait) in WAITS.iter().enumerate() {
             if let Some(told) = sends.wait(sent.global_transit_id, sent.version, *wait) {
-                return self.told(&told, sent);
+                return self.told(&told, sent, new);
             }
             if n + 1 == WAITS.len() {
                 break;
@@ -666,7 +665,13 @@ impl PeerRemote {
     }
 
     /// The socket's last word on a send, as what became of it; a refusal as the trait's error.
-    fn told<T>(&self, told: &SendResult, sent: Sent) -> Result<Became<T>> {
+    /// Of a `new` file, their server's refusal as a write the share doesn't give, a bad
+    /// request or another version than the one written over (a new file writes over none) is
+    /// [`RemoteError::NewRefused`]: each is what it answers where the file's id is one of
+    /// theirs this identity doesn't read, by whose that file is (homebase-api-notes, "A new
+    /// file under an id theirs has, unread"). Not what this identity's own server says of a
+    /// send it gave up on: that is no word of theirs.
+    fn told<T>(&self, told: &SendResult, sent: Sent, new: bool) -> Result<Became<T>> {
         if told.delivered() {
             return Ok(Became::Told(told.version_tag.map(VersionTag)));
         }
@@ -679,16 +684,24 @@ impl PeerRemote {
         if told.is("recipientIdentityReturnedInvalidKeyHeader") {
             return Ok(Became::NotTaken);
         }
-        Err(if told.is("recipientIdentityReturnedVersionTagMismatch") {
-            RemoteError::VersionMismatch
-        } else if told.is("recipientIdentityReturnedAccessDenied") {
-            self.read_only()
-        } else {
-            RemoteError::Fatal(format!(
+        let didnt_take = || {
+            format!(
                 "{}'s server didn't take the change ({})",
                 self.owner(),
                 told.status
-            ))
+            )
+        };
+        let (mismatch, denied, bad) = (
+            told.is("recipientIdentityReturnedVersionTagMismatch"),
+            told.is("recipientIdentityReturnedAccessDenied"),
+            told.is("recipientIdentityReturnedBadRequest"),
+        );
+        Err(match (mismatch, denied) {
+            (_, true) if new => RemoteError::new_refused(self.owner()),
+            _ if new && (mismatch || bad) => RemoteError::NewRefused(didnt_take()),
+            (true, _) => RemoteError::VersionMismatch,
+            (_, true) => self.read_only(),
+            _ => RemoteError::Fatal(didnt_take()),
         })
     }
 
@@ -895,7 +908,7 @@ mod tests {
     #[test]
     fn the_sockets_word_is_what_became_of_a_write() -> std::result::Result<(), HomebaseError> {
         let sam = sam()?;
-        let told = |status: &str, version| sam.told::<()>(&result(status, version), SENT);
+        let told = |status: &str, version| sam.told::<()>(&result(status, version), SENT, false);
         let landed = |status: &str, version| match told(status, version) {
             Ok(Became::Told(version)) => version.map(|version| version.0),
             _ => panic!("{status}"),
@@ -1345,26 +1358,36 @@ mod tests {
         Ok(())
     }
 
-    /// Their server's refusal of a new file it was sent, however it refused, is one that may
-    /// be about the file's id ([`new_refused`]): a write the share doesn't give, a bad
-    /// request, another version than the one written over. Anything else is what it was.
+    /// Their server's refusal of a new file may be about the file's id, however it refused: a
+    /// write the share doesn't give (in the words of a read-only one), a bad request, another
+    /// version than the one written over. Not a send this identity's own server gave up on,
+    /// nor a key header refused.
     #[test]
-    fn a_new_files_refusal_may_be_about_its_id() {
-        for refusal in [
-            RemoteError::read_only("sam.invalid"),
-            RemoteError::Fatal("sam.invalid's server didn't take the change".into()),
-            RemoteError::VersionMismatch,
-        ] {
-            let told = new_refused(refusal);
-            assert!(matches!(told, RemoteError::NewRefused(_)), "{told:?}");
+    fn a_new_files_refusal_may_be_about_its_id() -> std::result::Result<(), HomebaseError> {
+        let sam = sam()?;
+        let told = |status: &str| sam.told::<()>(&result(status, None), SENT, true);
+        match told("recipientIdentityReturnedAccessDenied") {
+            Err(RemoteError::NewRefused(why)) => assert!(why.contains("read-only"), "{why}"),
+            other => panic!("{:?}", other.err()),
         }
-        for other in [
-            RemoteError::AlreadyExists,
-            RemoteError::Transient("no route".into()),
+        for status in [
+            "recipientIdentityReturnedBadRequest",
+            "recipientIdentityReturnedVersionTagMismatch",
         ] {
-            let told = new_refused(other);
-            assert!(!matches!(told, RemoteError::NewRefused(_)), "{told:?}");
+            match told(status) {
+                Err(RemoteError::NewRefused(why)) => assert!(why.contains(status), "{why}"),
+                other => panic!("{status}: {:?}", other.err()),
+            }
         }
+        for status in ["sendingServerTooManyAttempts", "unknownServerError"] {
+            let said = told(status);
+            assert!(matches!(said, Err(RemoteError::Fatal(_))), "{status}");
+        }
+        assert!(matches!(
+            told("recipientIdentityReturnedInvalidKeyHeader"),
+            Ok(Became::NotTaken)
+        ));
+        Ok(())
     }
 
     /// This identity's server's refusal of a send for want of the permission (a 403 with the

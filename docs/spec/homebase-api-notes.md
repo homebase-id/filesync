@@ -960,10 +960,11 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   live on 2026-11-27, an earlier server); and where the file is the sender's own earlier
   one, a version mismatch if someone changed it since, else a 403 where it has share rows,
   or the send landing as a write over it where it has none (the entry below saw a bad
-  request there on 2026-11-27). So the client takes any refusal of a new file it sent, with
-  no node of the id there for it to read, as one that may be about the id
-  (`RemoteError::NewRefused`): the item gets an id of its own and goes up once more (sync
-  semantics §13).
+  request there on 2026-11-27). So the client takes their server's refusal of a new file as
+  access denied, a bad request or a version mismatch, with no node of the id there for it
+  to read, as one that may be about the id (`RemoteError::NewRefused`): the item gets an id
+  of its own and goes up once more (sync semantics §13). Not a send this identity's own
+  server gave up on (`sendingServerTooManyAttempts` and the like): no word of theirs.
 - **A new file that is there already.** A node found on their drive where a new one was
   sent is that send's only by its `globalTransitId`. With another's, an earlier send of the
   node landed (one from before a restart, or one this run stopped waiting for), and their
@@ -974,9 +975,10 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   same): where the owner moved the file to Recently deleted meanwhile, it is there
   already still (the member reads it, removed; theirs stays as it is, 30 to 135 ms);
   where the owner took back the file's share alone, the member reads none of it (its
-  feed has the file as deleted) and is told the refusal as it is, a `Fatal`: recorded by
-  the engine as refused, not sent again till the item changes, an hour passes or Sync now; where
-  the owner deleted it (a tombstone), the node is made again, a new file there.
+  feed has the file as deleted) and was told the refusal as it was, a bad request (the
+  entry above: the client now takes it as one that may be about the id, and sends the item
+  again under an id of its own); where the owner deleted it (a tombstone), the node is made
+  again, a new file there.
 - **One write of a node at a time.** The staged copy carries the node's `uniqueId`, unique
   on the transient drive too: a second write of the node while the first is still in the
   outbox answers `400 existingFileWithUniqueId` (**[verified]** live for a stray copy;

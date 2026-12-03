@@ -426,6 +426,15 @@ impl Executor<'_> {
         {
             self.report.news.behind = true;
         }
+        // A new item's write landed, now or earlier: what was said of it before is over (given
+        // an id of its own once, it may be given one again: `sent_under_an_id_of_its_own`).
+        if matches!(
+            result,
+            JobResult::Written(_) | JobResult::Failed(JobError::Remote(RemoteError::AlreadyExists))
+        ) && let Some(given) = self.sent_again.as_deref_mut()
+        {
+            given.remove(&job.node());
+        }
         match (ctx, job, result) {
             (
                 Ctx::Meta { hash, after, .. },

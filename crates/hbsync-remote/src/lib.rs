@@ -541,11 +541,12 @@ pub enum RemoteError {
     #[error("fatal: {0}")]
     ReadOnly(String),
     /// A new file sent to what another identity shares, where the share's rows say this
-    /// identity adds, refused by their server as [`RemoteError::ReadOnly`] is, with no node
-    /// of its id there for this identity to read. Their server tells no more: the folder may
-    /// be read-only after all, or the id one their drive holds where this identity doesn't
-    /// read it, which it takes for a change of that file (sync semantics §13). Under another
-    /// id it may be taken. In words for the user, as `ReadOnly`'s.
+    /// identity adds, refused by their server with no node of its id there for this identity
+    /// to read: as a write the share doesn't give, or as one their server won't take as it
+    /// is. It tells no more: the folder may be read-only after all, or the id one their drive
+    /// holds where this identity doesn't read it, which it takes for a change of that file
+    /// (sync semantics §13). Under another id it may be taken. In words for the user:
+    /// [`RemoteError::ReadOnly`]'s for the first, what their server said for the second.
     #[error("fatal: {0}")]
     NewRefused(String),
     /// Anything that won't get better by retrying (auth, bad request).

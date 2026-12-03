@@ -3859,11 +3859,7 @@ impl Sim {
         // judgement of what it wrote): what it may not write is a breach whether or not it
         // lands. (A new node the drive has by now, its plan made before it landed, is given
         // up there: no write.)
-        // (Nor is a new node under an id of theirs the member doesn't read: their server
-        // refuses that, `Op::RemoteCreate`'s.)
-        let theirs = |drive: &Server| drive.node(node).is_some();
-        let exists = matches!(write, Write::Create { .. })
-            && (theirs(&self.server) || self.whole.as_ref().is_some_and(theirs));
+        let exists = matches!(write, Write::Create { .. }) && self.server.node(node).is_some();
         if let Some(whole) = self.whole.as_ref().filter(|_| !exists) {
             let before = self.server.snapshot();
             let mut seen =
