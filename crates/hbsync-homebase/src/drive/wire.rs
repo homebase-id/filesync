@@ -772,9 +772,10 @@ impl FileHeader {
     /// Whether their server holds a shared file's key sealed to their drive still: what a
     /// member added, until a device of theirs locks its key with the drive's (this client's
     /// does when it writes the file). A member's change to it takes a new key header sealed
-    /// so; to any other, the file's key kept: their server refuses the other one. The key
-    /// header a member reads is `share` either way, so their server says it
-    /// (`storedKeyHeaderSealed`, odin-core PR #2255; **[verified]** live 2026-12-03).
+    /// so; to any other, the file's key kept (which one their server takes of whom:
+    /// homebase-api-notes, "Its key header"). The key header a member reads is `share`
+    /// either way, so their server says it (`storedKeyHeaderSealed`, odin-core PR #2255;
+    /// **[verified]** live 2026-12-03).
     pub(crate) fn key_sealed_to_their_drive(&self) -> bool {
         self.stored_key_header_sealed == Some(true)
     }

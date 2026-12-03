@@ -401,11 +401,7 @@ impl PeerRemote {
         let own = self.sender();
         let path = self.by_gtid(global_transit_id);
         let mut sending = Sending::of(payload, &key)?;
-        let sealed = header.key_sealed_to_their_drive();
-        let key_header = match sealed {
-            true => key.sealed_to(&self.their_point()?).map_err(remote_error)?,
-            false => key.kept(),
-        };
+        let (sealed, key_header) = self.key_header_for(header, &key)?;
         let transfer_iv = sealed::strong().map_err(remote_error)?;
         let instructions = wire::member_update_instructions(
             &transfer_iv,
@@ -450,16 +446,36 @@ impl PeerRemote {
             // Its key header, then, though it was the one their server asked for: the file's
             // key was locked or sealed since its header was read, or their drive's key is
             // another. The engine's next try reads both anew.
-            Became::NotTaken => {
-                if sealed {
-                    self.forget_their_point();
-                }
-                Err(RemoteError::Transient(format!(
-                    "{}'s server didn't take a change to file {file_id:?}: sent again",
-                    self.owner()
-                )))
-            }
+            Became::NotTaken => Err(self.not_taken(file_id, sealed)),
         }
+    }
+
+    /// The key header a change to their file `header` sends, of the file's `key`, and
+    /// whether it is one sealed to their drive ([`wire::FileHeader::key_sealed_to_their_drive`]);
+    /// else the key is kept.
+    fn key_header_for(
+        &self,
+        header: &wire::FileHeader,
+        key: &KeyHeader,
+    ) -> Result<(bool, serde_json::Value)> {
+        let sealed = header.key_sealed_to_their_drive();
+        let key_header = match sealed {
+            true => key.sealed_to(&self.their_point()?).map_err(remote_error)?,
+            false => key.kept(),
+        };
+        Ok((sealed, key_header))
+    }
+
+    /// Their server didn't take a change to `file_id`, sent `sealed` or with its key kept:
+    /// sent again, their drive's key asked for anew where it was sealed to it.
+    fn not_taken(&self, file_id: RemoteFileId, sealed: bool) -> RemoteError {
+        if sealed {
+            self.forget_their_point();
+        }
+        RemoteError::Transient(format!(
+            "{}'s server didn't take a change to file {file_id:?}: sent again",
+            self.owner()
+        ))
     }
 
     /// A new file or folder in a folder of theirs ([`hbsync_remote::Remote::create`]): shared
@@ -1278,6 +1294,44 @@ mod tests {
             removal(read(asked, true, Some(RemoteBody::Deleted)), asked, true),
             Err(RemoteError::Deleted)
         ));
+    }
+
+    /// A change sends the key header their server says the file has (#558): a new one sealed
+    /// to their drive where it holds the file's key sealed still, the key kept where it says
+    /// it doesn't, or says nothing. One it didn't take all the same is sent again, and where
+    /// it was sealed, their drive's key is asked for anew.
+    #[test]
+    fn a_change_sends_the_key_header_their_server_says_the_file_has()
+    -> std::result::Result<(), HomebaseError> {
+        let sam = sam()?;
+        let point = Point::from_jwk(crate::drive::share_keys::tests::WRITE_ONLY_JWK)?;
+        *locked(&sam.writes.point) = Some(point);
+        let key = KeyHeader::random()?;
+        let told = |sealed: Option<bool>| {
+            let mut theirs = their_header(Some(Uuid::from_u128(5)));
+            theirs.stored_key_header_sealed = sealed;
+            sam.key_header_for(&theirs, &key).expect("a key header")
+        };
+        let (sealed, sent) = told(Some(true));
+        assert!(sealed && sent["type"] == "sealed" && sent["encryptedAesKey"] != "");
+        for kept in [Some(false), None] {
+            assert_eq!(told(kept), (false, key.kept()));
+        }
+        let file = RemoteFileId(Uuid::from_u128(20));
+        assert!(matches!(
+            sam.not_taken(file, false),
+            RemoteError::Transient(_)
+        ));
+        assert!(
+            locked(&sam.writes.point).is_some(),
+            "kept: their drive's key stays"
+        );
+        assert!(matches!(
+            sam.not_taken(file, true),
+            RemoteError::Transient(_)
+        ));
+        assert!(locked(&sam.writes.point).is_none());
+        Ok(())
     }
 
     /// This identity's server's refusal of a send for want of the permission (a 403 with the
