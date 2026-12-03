@@ -2018,15 +2018,18 @@ rules hold too:
   first is the answer of a folder that turned read-only too. So the item gets an id of its own (the
   executor's detach: durable, a parked one named back first, what is below it planned
   again), the feed is read, and the next plan sends it once more, or moves it out where
-  the folder did turn read-only. Once an item, for as long as the folder's engine lives
-  (till the daemon restarts, or opens the folder anew: its ignore rules edited, the folder
-  of shares or the app's right to send changed): refused again, it is refused as any write
-  is (told, sent once more after an hour). Only a new file their server was sent and
-  refused counts (`RemoteError::NewRefused`): where the share's rows say read-only, nothing
-  is sent and no id changes. The cost, where their server takes no new file though the
-  rows say this identity adds (its circle lost the right): two sends in the first hour
-  where there was one, one an hour after that as before, and one more after each such
-  reopening. Before this the item waited for
+  the folder did turn read-only. Refused again under that id, before a create of it was
+  written, it is refused as any write is (told, sent once more after an hour), and gets no
+  other: remembered by the folder's engine, so till the daemon restarts or opens the folder
+  anew (its ignore rules edited, the folder of shares or the app's right to send changed).
+  Only their server's refusal of a new file it was sent counts (`RemoteError::NewRefused`:
+  access denied, a bad request, a version mismatch; heard after the wait for it too, when
+  the file isn't sent again to hear it twice): where the share's rows say read-only,
+  nothing is sent and no id changes, and a send this identity's own server gave up on is
+  sent again as ever. The cost, where their server refuses a new file for another reason
+  than its id (its circle lost the right to write; a request it won't take): two sends in
+  the first hour where there was one, one an hour after that as before, and one more after
+  each such reopening. Before this the item waited for
   good, told as read-only (#550). Engine tests
   `a_folder_adopted_and_withdrawn_before_its_base_goes_up_as_the_members_own`,
   `a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one` and

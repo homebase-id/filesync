@@ -279,8 +279,9 @@ pub struct Engine {
     /// The writes to another identity's drive that were on their way, or held, in this sync
     /// so far ([`Executor::with_on_their_way`]): from none at each sync's start.
     on_their_way: crate::exec::OnTheirWay,
-    /// The items a create refused as read-only got an id of their own for
-    /// (`Executor::sent_under_an_id_of_its_own`), since this engine started: once an item.
+    /// The items a new file's refusal got an id of their own for
+    /// (`Executor::sent_under_an_id_of_its_own`), each till a create of it is written: one
+    /// refused again before that gets no other. This engine's: empty when it starts.
     sent_again: std::collections::HashSet<NodeId>,
     /// [`SyncReport::editable`] as last looked up; `None`: not yet. Looked up again after a
     /// sync that planned something (a change of what may be changed marks its node).

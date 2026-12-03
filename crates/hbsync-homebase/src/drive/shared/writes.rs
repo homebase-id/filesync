@@ -503,13 +503,13 @@ impl PeerRemote {
                 None => {
                     self.writes.ended(meta.node);
                     // Their server's word came once this had stopped waiting for it, and
-                    // was a refusal: sent again as it was, it would be refused again.
-                    match (word.as_ref()).map(|word| self.told::<()>(word, earlier.sent, true)) {
-                        Some(Err(e)) => return Err(e),
-                        Some(Ok(Became::NotTaken)) => {
-                            self.other_key_header(earlier.sent.global_transit_id, true)
-                        }
-                        _ => {}
+                    // refused the new file: sent again as it was, it would be refused again.
+                    // (Any other word is as it was: the file is sent again.)
+                    let word = word.as_ref();
+                    let refusal =
+                        word.and_then(|word| self.told::<()>(word, earlier.sent, true).err());
+                    if let Some(e @ RemoteError::NewRefused(_)) = refusal {
+                        return Err(e);
                     }
                 }
                 Some(theirs) => {

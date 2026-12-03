@@ -920,7 +920,8 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   not sent twice in one run: the write is remembered by node and by what it wrote, the
   bytes' hash too where it is known before they are sent; the engine leaves the one
   operation and goes on, sync semantics §13), not pending and not landed is
-  retried. Measured live, the whole write with the socket connected: 20 to 40 ms for a
+  retried (but a new file whose refusal was heard meanwhile: that is its answer, the entry
+  "A new file under an id theirs has, unread"). Measured live, the whole write with the socket connected: 20 to 40 ms for a
   header, 60 to 120 ms with bytes or for a new file; without a socket, the first wait and one
   read more.
 - **What a member's write costs.** Measured live 2026-11-25 (odin-core b79aefa99, a daemon

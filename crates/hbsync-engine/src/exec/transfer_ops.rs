@@ -393,16 +393,18 @@ impl Executor<'_> {
     /// adds there ([`RemoteError::NewRefused`], `why`): maybe for its id, which may be a node's
     /// of theirs this identity no longer reads (sync semantics §13, "A new item refused so";
     /// #550). It gets an id of its own, the picture is read again, and the next plan sends it
-    /// once more, or moves it out where the folder turned read-only. Given one before
-    /// ([`Executor::with_sent_again`]), it is refused as any write is.
+    /// once more, or moves it out where the folder turned read-only. Given one before, and
+    /// refused again before a create of it was written ([`Executor::with_sent_again`]), it is
+    /// refused as any write is.
     fn sent_under_an_id_of_its_own(&mut self, node: NodeId, why: String) -> Step {
         if !(self.sent_again.as_deref()).is_some_and(|given| !given.contains(&node)) {
             return Ok(remote_outcome(RemoteError::NewRefused(why)));
         }
+        // (An item that can't be given one, parked and not to be named back, say, is refused
+        // as it is: held back as any refused write, not sent again at every sync.)
         let own = NodeId::new();
-        match self.detach(node, own)? {
-            Outcome::Settled => {}
-            other => return Ok(other),
+        if !matches!(self.detach(node, own)?, Outcome::Settled) {
+            return Ok(remote_outcome(RemoteError::NewRefused(why)));
         }
         if let Some(given) = self.sent_again.as_deref_mut() {
             given.insert(own);
