@@ -273,9 +273,8 @@ enum Became<T> {
     Seen(T),
     /// Still in this identity's outbox.
     OnItsWay,
-    /// Their server didn't take it: it refused its key header (the file's key is sealed to
-    /// their drive still, or no longer); or it is gone from the outbox and their file isn't
-    /// what was sent (refused there unheard, as no socket told, or lost).
+    /// Their server didn't take it: it refused its key header; or it is gone from the outbox
+    /// and their file isn't what was sent (refused there unheard, as no socket told, or lost).
     NotTaken,
 }
 
@@ -402,8 +401,6 @@ impl PeerRemote {
         let own = self.sender();
         let path = self.by_gtid(global_transit_id);
         let mut sending = Sending::of(payload, &key)?;
-        // The key header their server takes is the one it holds: sealed to their drive still
-        // (a new one sealed to it), or locked by a device of theirs (the key kept).
         let sealed = header.key_sealed_to_their_drive();
         let key_header = match sealed {
             true => key.sealed_to(&self.their_point()?).map_err(remote_error)?,
@@ -438,31 +435,31 @@ impl PeerRemote {
             Became::Told(told) => {
                 self.writes.ended(meta.node);
                 let version = told.unwrap_or(VersionTag(sent.version));
-                return Ok(written(file_id, version, None, content));
+                Ok(written(file_id, version, None, content))
             }
             Became::Seen(version) => {
                 self.writes.ended(meta.node);
-                return Ok(written(file_id, version, None, content));
+                Ok(written(file_id, version, None, content))
             }
-            Became::OnItsWay => {
-                return Err(self.waits(sent, meta, Some(version), content, bytes));
-            }
+            Became::OnItsWay => Err(self.waits(sent, meta, Some(version), content, bytes)),
             // Their file is at another version than the one written over: that, unheard,
             // is why it wasn't taken (or it was, and changed again since).
             Became::NotTaken if seen.get().is_some_and(|now| now != version.0) => {
-                return Err(RemoteError::VersionMismatch);
+                Err(RemoteError::VersionMismatch)
             }
-            // Its key header, then, though it was the one their server asked for: one sealed
-            // to a key their drive no longer has (**[verified]** odin-core
-            // `OutboxWorkerBase`), which is asked for again; or the file's key was locked or
-            // sealed since its header was read. The engine's next try reads both anew.
-            Became::NotTaken if sealed => self.forget_their_point(),
-            Became::NotTaken => {}
+            // Its key header, then, though it was the one their server asked for: the file's
+            // key was locked or sealed since its header was read, or their drive's key is
+            // another. The engine's next try reads both anew.
+            Became::NotTaken => {
+                if sealed {
+                    self.forget_their_point();
+                }
+                Err(RemoteError::Transient(format!(
+                    "{}'s server didn't take a change to file {file_id:?}: sent again",
+                    self.owner()
+                )))
+            }
         }
-        Err(RemoteError::Transient(format!(
-            "{}'s server didn't take a change to file {file_id:?}: sent again",
-            self.owner()
-        )))
     }
 
     /// A new file or folder in a folder of theirs ([`hbsync_remote::Remote::create`]): shared
@@ -625,7 +622,8 @@ impl PeerRemote {
     }
 
     /// Their drive's write-only key is asked for again at the next key sealed to it: their
-    /// server refused one sealed to this one, which their drive may no longer have.
+    /// server refused one sealed to this one, which their drive may no longer have (the
+    /// refusal of any key header, **[verified]** odin-core `OutboxWorkerBase`).
     fn forget_their_point(&self) {
         *locked(&self.writes.point) = None;
     }
@@ -842,8 +840,8 @@ mod tests {
     }
 
     /// The socket's word on a send, as the write takes it: delivered is their file's version
-    /// where the word tells one (a new file's is told so alone), a refused key header sends it the
-    /// other way, a file changed since is the trait's version mismatch, a share that no
+    /// where the word tells one (a new file's is told so alone), a refused key header is not
+    /// taken, a file changed since is the trait's version mismatch, a share that no
     /// longer gives write is read-only, and anything else says what their server said.
     #[test]
     fn the_sockets_word_is_what_became_of_a_write() -> std::result::Result<(), HomebaseError> {

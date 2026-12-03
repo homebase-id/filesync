@@ -1370,14 +1370,7 @@ mod tests {
     #[test]
     fn a_shared_files_key_is_sealed_where_their_server_says_so() -> R {
         let header = |told: Option<Value>| -> serde_json::Result<FileHeader> {
-            let mut header = json!({
-                "fileId": Uuid::from_u128(20), "fileState": "active",
-                "fileMetadata": { "isEncrypted": true, "versionTag": Uuid::from_u128(21),
-                                  "appData": { "content": "" } },
-                "sharedSecretEncryptedKeyHeader": {
-                    "encryptionVersion": 1, "type": "share", "iv": "", "encryptedAesKey": "",
-                },
-            });
+            let mut header = fixture_value("file-node.json");
             if let Some(told) = told {
                 header["storedKeyHeaderSealed"] = told;
             }
