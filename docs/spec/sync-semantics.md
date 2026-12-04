@@ -2007,7 +2007,35 @@ rules hold too:
   still say "edit" (the circle's case: engine test
   `a_refusal_the_share_doesnt_tell_of_makes_the_item_read_only_here`), a later row of the
   item says so again, and its next edit here is sent and refused once more: one refused
-  write per such edit, nothing lost. (All of this for a share's folder as it is today, the
+  write per such edit, nothing lost. **A new item refused so**, in a folder the share's rows
+  say this identity adds to, may be going up under the id of a node of theirs this identity
+  no longer reads: an item adopted by its place whose base wasn't recorded yet (adoption
+  hands the id over in a transaction of its own; a crash, a stop or a page later), or one
+  sent whose answer was lost, and the share taken back since. Their server takes a new file
+  under such an id for a change of that file, and refuses it: as a write the share doesn't
+  give where the file isn't the sender's, in another way where it is (homebase-api-notes,
+  "A new file under an id theirs has, unread"). No answer says the id was taken, and the
+  first is the answer of a folder that turned read-only too. So the item gets an id of its own (the
+  executor's detach: durable, a parked one named back first, what is below it planned
+  again), the feed is read, and the next plan sends it once more, or moves it out where
+  the folder did turn read-only. Refused again under that id, before a create of it was
+  written, it is refused as any write is (told, sent once more after an hour), and gets no
+  other: remembered by the folder's engine, so till the daemon restarts or opens the folder
+  anew (its ignore rules edited, the folder of shares or the app's right to send changed).
+  Only their server's refusal of a new file it was sent counts (`RemoteError::NewRefused`:
+  access denied, a bad request, a version mismatch; heard after the wait for it too, when
+  the file isn't sent again to hear it twice): where the share's rows say read-only,
+  nothing is sent and no id changes, and a send this identity's own server gave up on is
+  sent again as ever. The cost, where their server refuses a new file for another reason
+  than its id (its circle lost the right to write; a request it won't take): two sends in
+  the first hour where there was one, one an hour after that as before, and one more after
+  each such reopening. Before this the item waited for
+  good, told as read-only (#550). Engine tests
+  `a_folder_adopted_and_withdrawn_before_its_base_goes_up_as_the_members_own`,
+  `a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one` and
+  `a_new_file_their_server_never_takes_is_sent_twice_and_no_more`, simulator regression
+  `a_folder_adopted_and_withdrawn_before_its_base_is_sent_as_the_members_own`.
+  (All of this for a share's folder as it is today, the
   whole of what is shared seen from its top: a share synced into a part of a folder would
   show such an item elsewhere than at its top, and needs this looked at again.) A member's write is answered without the server's time of it; that needs no read
   of its own: where the time matters (the item's folder removed there), the feed's row of

@@ -925,7 +925,8 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   not sent twice in one run: the write is remembered by node and by what it wrote, the
   bytes' hash too where it is known before they are sent; the engine leaves the one
   operation and goes on, sync semantics §13), not pending and not landed is
-  retried. Measured live, the whole write with the socket connected: 20 to 40 ms for a
+  retried (but a new file whose refusal was heard meanwhile: that is its answer, the entry
+  "A new file under an id theirs has, unread"). Measured live, the whole write with the socket connected: 20 to 40 ms for a
   header, 60 to 120 ms with bytes or for a new file; without a socket, the first wait and one
   read more.
 - **What a member's write costs.** Measured live 2026-11-25 (odin-core b79aefa99, a daemon
@@ -952,6 +953,24 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   - *Both edit one file at the same moment.* The member's send is refused for its version
     (their server answers its server 400), the member keeps its bytes as a conflict copy
     and sends that as a new file: both sides held both files 5.4 s after.
+- **A new file under an id theirs has, unread.** Their server looks a new file up by its
+  `globalTransitId`, then by its `uniqueId`, and takes one it finds for a change of that
+  file (**[verified]** odin-core 5a7f9ff72 `PeerFileWriter.StoreNormalFileLongTermAsync`,
+  `SentFileChanges.ContextForChangeAsync`, read by True-zero). Where that file isn't the
+  sender's (the owner's own, another member's), it answers 403, told as
+  `recipientIdentityReturnedAccessDenied`, as any write the share doesn't give: no code
+  says the id was taken, and the bytes have gone up by then (**[verified]** live
+  2026-12-03, a folder under the id of an owner's folder not shared: "Sender does not match
+  original sender", one send). Read in that code and not tried live: the same 403 for a
+  tombstone that kept its `uniqueId` (the entry below saw a tombstone's node made again,
+  live on 2026-11-27, an earlier server); and where the file is the sender's own earlier
+  one, a version mismatch if someone changed it since, else a 403 where it has share rows,
+  or the send landing as a write over it where it has none (the entry below saw a bad
+  request there on 2026-11-27). So the client takes their server's refusal of a new file as
+  access denied, a bad request or a version mismatch, with no node of the id there for it
+  to read, as one that may be about the id (`RemoteError::NewRefused`): the item gets an id
+  of its own and goes up once more (sync semantics §13). Not a send this identity's own
+  server gave up on (`sendingServerTooManyAttempts` and the like): no word of theirs.
 - **A new file that is there already.** A node found on their drive where a new one was
   sent is that send's only by its `globalTransitId`. With another's, an earlier send of the
   node landed (one from before a restart, or one this run stopped waiting for), and their
@@ -962,9 +981,10 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   same): where the owner moved the file to Recently deleted meanwhile, it is there
   already still (the member reads it, removed; theirs stays as it is, 30 to 135 ms);
   where the owner took back the file's share alone, the member reads none of it (its
-  feed has the file as deleted) and is told the refusal as it is, a `Fatal`: recorded by
-  the engine as refused, not sent again till the item changes, an hour passes or Sync now; where
-  the owner deleted it (a tombstone), the node is made again, a new file there.
+  feed has the file as deleted) and was told the refusal as it was, a bad request (the
+  entry above: the client now takes it as one that may be about the id, and sends the item
+  again under an id of its own); where the owner deleted it (a tombstone), the node is made
+  again, a new file there.
 - **One write of a node at a time.** The staged copy carries the node's `uniqueId`, unique
   on the transient drive too: a second write of the node while the first is still in the
   outbox answers `400 existingFileWithUniqueId` (**[verified]** live for a stray copy;

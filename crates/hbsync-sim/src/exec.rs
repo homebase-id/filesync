@@ -27,7 +27,7 @@ use hbsync_types::{
 use crate::Sim;
 use crate::action::NAMES;
 use crate::model::client::{Client, SeenRemoved, keeps_in, rekey_client, rekey_marks, verdict};
-use crate::model::server::{ServerNode, time};
+use crate::model::server::{Server, ServerNode, time};
 use crate::oracle::{PlanSeen, Planned, What, view_with};
 use crate::outbox::{Held, Write};
 
@@ -2045,6 +2045,17 @@ impl Sim {
                 if !client.local.contains(node) || !unchanged(client, node) {
                     return Skip;
                 }
+                // A member's, under the id of a node of theirs it doesn't read: their server
+                // refuses the new file, and the item gets an id of its own (the executor's
+                // `sent_under_an_id_of_its_own`, §13). Nothing was written.
+                let theirs_unread = |whole: &Server| whole.node(node).is_some();
+                if self.whole.as_ref().is_some_and(theirs_unread)
+                    && !self.server.removed.contains_key(&node)
+                {
+                    let new_node = self.ids.fresh();
+                    self.execute(c, &Op::LocalDetach { node, new_node });
+                    return Skip;
+                }
                 let content = match kind {
                     NodeKind::Folder => None,
                     NodeKind::File => sent_content_over(client, node, over.as_ref()),
@@ -3965,11 +3976,7 @@ impl Sim {
 
 /// Puts `write` of `node` on `server` as a write there, at a new version: where it is the
 /// write's.
-fn apply_write(
-    server: &mut crate::model::server::Server,
-    node: NodeId,
-    write: &Write,
-) -> RemoteRef {
+fn apply_write(server: &mut Server, node: NodeId, write: &Write) -> RemoteRef {
     match write {
         Write::Create { state } => server.put(node, state.clone()),
         Write::Update { state, .. } => {

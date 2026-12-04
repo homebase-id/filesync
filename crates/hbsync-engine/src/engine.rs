@@ -279,6 +279,10 @@ pub struct Engine {
     /// The writes to another identity's drive that were on their way, or held, in this sync
     /// so far ([`Executor::with_on_their_way`]): from none at each sync's start.
     on_their_way: crate::exec::OnTheirWay,
+    /// The items a new file's refusal got an id of their own for
+    /// (`Executor::sent_under_an_id_of_its_own`), each till a create of it is written: one
+    /// refused again before that gets no other. This engine's: empty when it starts.
+    sent_again: std::collections::HashSet<NodeId>,
     /// [`SyncReport::editable`] as last looked up; `None`: not yet. Looked up again after a
     /// sync that planned something (a change of what may be changed marks its node).
     editable: Option<bool>,
@@ -378,6 +382,7 @@ impl Engine {
             left: Default::default(),
             refusals: FolderRefusals::default(),
             on_their_way: crate::exec::OnTheirWay::default(),
+            sent_again: Default::default(),
             editable: None,
             writes_applied: false,
             waited: Waited::default(),
@@ -1479,6 +1484,7 @@ impl Engine {
         .with_full(self.drive.full())
         .with_refusals(refusals)
         .with_on_their_way(std::mem::take(&mut self.on_their_way))
+        .with_sent_again(&mut self.sent_again)
         .with_moved_out(&mut moved_out);
         self.refusals.running();
         let ran = exec.run(ops);

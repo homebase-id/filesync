@@ -106,6 +106,10 @@ pub(crate) struct Executor<'a> {
     /// The sync's writes to another identity's drive that are on their way there, this
     /// run's and its earlier ones' ([`Executor::with_on_their_way`]).
     on_their_way: OnTheirWay,
+    /// The items a new file's refusal got an id of their own for, by that id
+    /// ([`Executor::sent_under_an_id_of_its_own`]): one of them refused again isn't given
+    /// another. The engine's, kept however a run ends; none: no item is given one.
+    sent_again: Option<&'a mut HashSet<NodeId>>,
     /// The sync root, written only through it.
     disk: Disk<'a>,
     /// Where what moved out of a read-only folder is told (§13), whatever the run's end
@@ -241,6 +245,7 @@ impl<'a> Executor<'a> {
             parents: HashMap::new(),
             refusals: Refusals::default(),
             on_their_way: OnTheirWay::default(),
+            sent_again: None,
             disk: Disk::new(folder, &cfg.hooks),
             moved_out: None,
         }
@@ -298,6 +303,12 @@ impl<'a> Executor<'a> {
     /// With what the sync's earlier runs left on its way ([`ExecReport::on_their_way`]).
     pub(crate) fn with_on_their_way(mut self, earlier: OnTheirWay) -> Self {
         self.on_their_way = earlier;
+        self
+    }
+
+    /// With the items this engine gave an id of their own after a new file's refusal, so far.
+    pub(crate) fn with_sent_again(mut self, so_far: &'a mut HashSet<NodeId>) -> Self {
+        self.sent_again = Some(so_far);
         self
     }
 

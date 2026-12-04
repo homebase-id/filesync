@@ -540,6 +540,15 @@ pub enum RemoteError {
     /// count as read-only from here on.
     #[error("fatal: {0}")]
     ReadOnly(String),
+    /// A new file sent to what another identity shares, where the share's rows say this
+    /// identity adds, refused by their server with no node of its id there for this identity
+    /// to read: as a write the share doesn't give, or as one their server won't take as it
+    /// is. It tells no more: the folder may be read-only after all, or the id one their drive
+    /// holds where this identity doesn't read it, which it takes for a change of that file
+    /// (sync semantics §13). Under another id it may be taken. In words for the user:
+    /// [`RemoteError::ReadOnly`]'s for the first, what their server said for the second.
+    #[error("fatal: {0}")]
+    NewRefused(String),
     /// Anything that won't get better by retrying (auth, bad request).
     #[error("fatal: {0}")]
     Fatal(String),
@@ -664,6 +673,14 @@ impl RemoteError {
         RemoteError::ReadOnly(format!("what {sharer} shares with you is read-only here"))
     }
 
+    /// [`RemoteError::read_only`] as their server's answer to a new file it was sent.
+    pub fn new_refused(sharer: impl std::fmt::Display) -> RemoteError {
+        match Self::read_only(sharer) {
+            RemoteError::ReadOnly(why) => RemoteError::NewRefused(why),
+            other => other,
+        }
+    }
+
     /// What it means ([`ErrorClass`]).
     pub fn class(&self) -> ErrorClass {
         match self {
@@ -684,6 +701,7 @@ impl RemoteError {
             // The drive won't take it as it is: retrying the same won't help.
             RemoteError::Fatal(_)
             | RemoteError::ReadOnly(_)
+            | RemoteError::NewRefused(_)
             | RemoteError::InvalidHash
             | RemoteError::HashRequired => ErrorClass::Refused,
             // The local source or sink failed.
@@ -754,6 +772,7 @@ impl RemoteError {
                 retry_after: *retry_after,
             },
             RemoteError::ReadOnly(why) => RemoteError::ReadOnly(why.clone()),
+            RemoteError::NewRefused(why) => RemoteError::NewRefused(why.clone()),
             RemoteError::Fatal(why) => RemoteError::Fatal(why.clone()),
         }
     }

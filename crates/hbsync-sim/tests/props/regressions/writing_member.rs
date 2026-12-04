@@ -725,3 +725,41 @@ fn a_folder_made_before_a_crash_and_withdrawn_since_is_sent_as_the_members_own()
     assert_eq!(sim.local_paths(2), ["b", "b/a (conflict 1)"]);
     assert!(sim.moved_out(2).is_empty(), "{:?}", sim.moved_out(2));
 }
+
+/// As above, but the member plans once more after it died, while it still reads the owner's
+/// folder: its folder is the owner's node again by its place (adoption), and the plan isn't
+/// carried out, so no base of it is recorded. The owner withdraws the folder's share then.
+/// The member's next plan sends a new folder under the owner's node's id, which the owner's
+/// server refuses (a write the share doesn't give): the drive never takes it, and the folder
+/// goes up under an id of its own (#550, the case of CI on main, 2026-12-02).
+#[test]
+fn a_folder_adopted_and_withdrawn_before_its_base_is_sent_as_the_members_own() {
+    use Action::*;
+    let mut sim = Sim::new(3).with_writing_member(2).with_narrow_check();
+    sim.run(&[act(0, CreateFolder { parent: 0, name: 1 })]);
+    let b = folder_pick(&sim, 0, "b");
+    sim.run(&[act(0, CreateFolder { parent: b, name: 0 })]);
+    settle(&mut sim);
+    let a = sim.item(0, "b/a").expect("the owner's folder");
+    share(&mut sim, "b");
+    share(&mut sim, "b/a");
+    sim.run(&[Event::Plan { client: 2 }, Event::Step { client: 2 }]);
+    assert_eq!(sim.local_paths(2), ["b"]);
+    turn(&mut sim, "b");
+    // It dies making `b/a`, and plans again with the folder still shared with it.
+    sim.run(&[Event::Crash { client: 2 }, Event::Plan { client: 2 }]);
+    assert_eq!(sim.local_paths(2), ["b", "b/a"]);
+    assert_eq!(sim.item(2, "b/a"), Some(a), "adopted: the owner's node");
+    share(&mut sim, "b/a"); // withdrawn
+    settle(&mut sim);
+    assert_eq!(
+        sim.item(0, "b/a"),
+        Some(a),
+        "the owner's folder is as it was"
+    );
+    let both = ["b", "b/a", "b/a (conflict 1)"];
+    assert_eq!(sim.server_paths(), both);
+    assert_eq!(sim.local_paths(0), both);
+    assert_eq!(sim.local_paths(2), ["b", "b/a (conflict 1)"]);
+    assert!(sim.moved_out(2).is_empty(), "{:?}", sim.moved_out(2));
+}

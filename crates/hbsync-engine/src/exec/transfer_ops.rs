@@ -389,6 +389,30 @@ impl Executor<'_> {
         Ok((job, Ctx::Upload))
     }
 
+    /// Their server refused the new item of `node` though the share's rows say this identity
+    /// adds there ([`RemoteError::NewRefused`], `why`): maybe for its id, which may be a node's
+    /// of theirs this identity no longer reads (sync semantics §13, "A new item refused so";
+    /// #550). It gets an id of its own, the picture is read again, and the next plan sends it
+    /// once more, or moves it out where the folder turned read-only. Given one before, and
+    /// refused again before a create of it was written ([`Executor::with_sent_again`]), it is
+    /// refused as any write is.
+    fn sent_under_an_id_of_its_own(&mut self, node: NodeId, why: String) -> Step {
+        if !(self.sent_again.as_deref()).is_some_and(|given| !given.contains(&node)) {
+            return Ok(remote_outcome(RemoteError::NewRefused(why)));
+        }
+        // (An item that can't be given one, parked and not to be named back, say, is refused
+        // as it is: held back as any refused write, not sent again at every sync.)
+        let own = NodeId::new();
+        if !matches!(self.detach(node, own)?, Outcome::Settled) {
+            return Ok(remote_outcome(RemoteError::NewRefused(why)));
+        }
+        if let Some(given) = self.sent_again.as_deref_mut() {
+            given.insert(own);
+        }
+        self.report.news.behind = true;
+        Ok(Outcome::stale(why))
+    }
+
     /// Records what a job did: `job` is the one that ran, given back by the pool.
     pub(super) fn commit(&mut self, ctx: Ctx, job: Job, result: JobResult) -> Step {
         // Refused for the drive's state (a version moved on, a node id taken, a file gone), or
@@ -403,6 +427,15 @@ impl Executor<'_> {
         )) = &result
         {
             self.report.news.behind = true;
+        }
+        // A new item's write landed, now or earlier: what was said of it before is over (given
+        // an id of its own once, it may be given one again: `sent_under_an_id_of_its_own`).
+        if matches!(
+            result,
+            JobResult::Written(_) | JobResult::Failed(JobError::Remote(RemoteError::AlreadyExists))
+        ) && let Some(given) = self.sent_again.as_deref_mut()
+        {
+            given.remove(&job.node());
         }
         match (ctx, job, result) {
             (
@@ -495,6 +528,10 @@ impl Executor<'_> {
                     .write(|s| s.account().set_writable(file_id, false))?;
                 self.report.news.behind = true;
                 Ok(Outcome::stale(why))
+            }
+            // A new item refused so: [`Executor::sent_under_an_id_of_its_own`], once.
+            (_, job, JobResult::Failed(JobError::Remote(RemoteError::NewRefused(why)))) => {
+                self.sent_under_an_id_of_its_own(job.node(), why)
             }
             (_, _, JobResult::Failed(JobError::Remote(e))) => Ok(remote_outcome(e)),
             // A file hashed on send that can't be read (locked, a bad sector): a file not
