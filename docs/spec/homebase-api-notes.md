@@ -861,7 +861,7 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   ways). A member's own view of the key header is `share` either way, so their server says
   which it is: `storedKeyHeaderSealed` at the top of the header a member reads, `true`
   while the stored key header is sealed, `false` once it is locked, absent for anyone who
-  isn't reading through a share (odin-core PR #2255, filesync #558; **[verified]** live
+  isn't reading through a share (odin-core PR #2255, v0.1.1005; filesync #558; **[verified]** live
   2026-12-03: no change refused, of a file the member added, of one the owner edited since,
   of the owner's own). The client sends what that says, from the header it reads before
   every change. A send refused all the same (one sealed to a key the drive no longer has,
