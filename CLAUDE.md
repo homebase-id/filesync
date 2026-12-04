@@ -46,8 +46,8 @@ or newer (PR #2164): a server without it answers a 403 without a
 code, which this client takes for the sharer's refusal (wrong words, nothing lost): don't
 release the client to an identity before its server has it. A member's change to a shared
 file sends the key header the owner's server says the file has (`storedKeyHeaderSealed` in
-the header a member reads), which needs odin-core with PR #2255 there (open 2026-12-03, its
-version to name here once released; filesync #558): a server without it says nothing, and a
+the header a member reads), which needs odin-core v0.1.1005 or newer there (PR #2255, in
+production since 2026-12-04; filesync #558): a server without it says nothing, and a
 change to a file the member added is refused every time (**[verified]** live for the
 refusal, on 0.51.0's first try): don't release the client before the servers have it.
 Layer 6 has started with filters (`hbsync-local/src/filter.rs`,
