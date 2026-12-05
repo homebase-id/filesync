@@ -87,8 +87,8 @@ drive "the Filesync drive", as the owner's pages do). A test checks both names a
 working on their computer, finds what the installed version does without the network:
 `README.md` (what the Homebase folder is, deletes, status), `AGENTS.md` (rules for an agent
 working in a synced folder, how to read the status) and `MIGRATING-FROM-ONEDRIVE.md` (a
-playbook from a real migration on Windows). The build job stages them with the programs, so
-they are replaced with each version:
+playbook from a real migration on Windows). The folder is an input of every package in
+`conveyor.conf`, so whatever is in it ships, and is replaced with each version:
 
 | | Where |
 |---|---|

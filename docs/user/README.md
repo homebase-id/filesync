@@ -6,8 +6,8 @@ Anything you put in your Homebase folder (`Homebase` in your home folder, unless
 - **Deleted files** go to *Recently deleted* in your Homebase cloud for 30 days. Restore them from the tray menu: *Recently deleted… → Restore*.
 - **Big deletes wait for you.** If you delete a large share of your files at once, Homebase asks you to confirm in the tray ("Review N deletions…") before anything leaves your Homebase cloud.
 - **Sync status:** the first line of the tray menu says "Up to date" or "N items waiting".
-- **Your Desktop, Documents and Pictures** can be synced where they are (tray → "Set up this computer…"). They don't move into the Homebase folder. Other computers' Desktops show up under `Desktops\`, and things people share with you under `Shared\`.
-- **Leave the hidden `.hbsync` folder alone.** The one exception is `.hbsync\ignore`, which you can use to keep files on this computer only.
+- **Your Desktop, Documents and Pictures** can be synced where they are (tray → "Set up this computer…"). They don't move into the Homebase folder. Other computers' Desktops show up under `Desktops/`, and things people share with you under `Shared/`.
+- **Leave the hidden `.hbsync` folder alone.** The one exception is `.hbsync/ignore`, which you can use to keep files on this computer only.
 
 ## Coming from OneDrive?
 
@@ -15,7 +15,7 @@ See [MIGRATING-FROM-ONEDRIVE.md](MIGRATING-FROM-ONEDRIVE.md). The short version:
 1. Make sure everything is **downloaded** to your PC first. OneDrive often keeps files only in the cloud.
 2. Turn off OneDrive's backup of Desktop, Documents and Pictures, and **let OneDrive move them back**. Don't copy them yourself as well.
 3. Turn them on in Homebase (tray → "Set up this computer…"), and copy the rest of your OneDrive into the Homebase folder.
-4. Keep your OneDrive copies until the tray says "Up to date".
+4. Keep your OneDrive copies until the tray says "Up to date" and you have opened a few files on another device.
 
 ## Using an AI assistant?
 

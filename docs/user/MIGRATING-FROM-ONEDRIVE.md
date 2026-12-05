@@ -64,7 +64,7 @@ Folders and loose files at the top of `%OneDrive%` are not part of Known Folder 
 ### 7. Verify, then clean up
 - Wait for the tray to say **"Up to date"**. That means this PC and your Homebase cloud agree. It doesn't mean other devices have downloaded the files yet. An agent can read the same status for every synced folder:
   `& "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" status`
-- Compare file counts and total bytes, source vs. destination. Homebase never syncs some files (`desktop.ini`, `Thumbs.db`, Office `~$*` temp files and others; see AGENTS.md), so its counts can be a few lower than Windows'.
+- Compare file counts and total bytes, source vs. destination. Homebase never syncs some files (`desktop.ini`, `Thumbs.db`, Office `~$*` temp files and others; the list is in [AGENTS.md](AGENTS.md)), so its counts can be a few lower than Windows'.
 - **Duplicates:** compare each `- Copy`/`- Kopi` file with its original by hash. Only remove ones that are identical.
 - **Large deletes:** move them to a holding folder, not the Recycle Bin. If a large delete happens inside a synced folder, Homebase holds it until you confirm in the tray ("Review N deletions…").
 - Leave the OneDrive copies alone until the tray says "Up to date" and you've opened a few files from your Homebase cloud on another device.
@@ -128,7 +128,6 @@ Rename-Item "$env:USERPROFILE\OneDrive" 'OneDrive (old - use Homebase)'
 - **"91 GB" vs "84.5 GB" for the same files.** It's decimal GB vs. binary GiB, not missing data.
 - **Upload stuck at 44 of 91 GB with 97% of files done.** The last files are the big videos (0.5–2.7 GB each).
 - **A few extra files after the move.** They're usually `desktop.ini`, or a shortcut OneDrive leaves behind (`Shortcut to Documents (OneDrive - Personal).lnk`). Safe to delete.
-- **Homebase counts a few files fewer than Windows.** Those are files Homebase never syncs (see the list in AGENTS.md).
 - **Files over 50 GB** can't be synced. Homebase's limit is 50 GB per file.
 
 ## Worth knowing
