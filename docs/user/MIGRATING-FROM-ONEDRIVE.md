@@ -181,7 +181,7 @@ Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-Command',$
 
 To undo it, delete the `DisableFileSyncNGSC` value.
 
-**Also check the wallpaper.** Windows keeps the wallpaper path per virtual desktop, under `HKCU\…\Explorer\VirtualDesktops\Desktops\{…}\Wallpaper`. If the picture lived in OneDrive, that path is now broken.
+**Also move the wallpaper out of OneDrive.** Windows keeps the wallpaper's path per virtual desktop, under `HKCU\…\Explorer\VirtualDesktops\Desktops\{…}\Wallpaper`, and in `HKCU\Control Panel\Desktop\WallPaper`. If the picture lived in OneDrive, that path breaks once the old folder is renamed or deleted. It's easy to miss, because Windows usually keeps showing a cached copy for a while. Copy the picture somewhere that stays (`Pictures` is the best place, because Homebase syncs it), then pick it again in *Settings → Personalization → Background*, on each virtual desktop that showed it.
 
 **4. Let the user decide when to delete it.** A few weeks later is sensible, once nothing has turned out to be missing. It holds exactly what's already in Homebase, so this is the user's call, never an agent's cleanup.
 
