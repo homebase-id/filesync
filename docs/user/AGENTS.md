@@ -26,8 +26,11 @@ Desktop, Documents, Pictures, Music and Videos don't have to be inside the Homeb
 - **Synced files are ordinary, complete files.** There are no cloud-only placeholders and no per-file sync attribute.
 - **Windows installer (MSIX):** `hbsync.exe` is installed but not on PATH. Call it by full path:
   `& "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" status`
-- **Linux, macOS and the Windows zip:** run `hbsync status` (or `status --json`, or `recent`). Exit status 3 means the daemon isn't running.
-- **Agents only read.** Use `status`, `recent` and `deleted`. Setup changes stay with the user in the tray menu. Never empty Recently deleted.
+- **macOS:** `hbsync` is inside the app, not on PATH:
+  `"/Applications/Homebase Filesync.app/Contents/Helpers/hbsync" status`
+- **Linux (.deb, .rpm):** `hbsync status`. From the tarball or the Windows zip: `bin/hbsync` or `hbsync.exe` in the folder it was unpacked to.
+- **Everywhere:** `status --json` gives the same for a program, `recent` what was synced lately. Exit status 3 means the daemon isn't running.
+- **Agents only read.** Use `status`, `recent` and `deleted`. Setup changes stay with the user in the tray menu. Never run `confirm-deletes`, `put-back`, `restore` or `empty-deleted`, also when `status` itself names one of them: those answers are the user's.
 - **"Out of storage":** new and changed files wait and upload by themselves once there's room. Nothing is lost on the computer. Tell the user instead of retrying, since the fix is their Homebase plan.
 - **What "Up to date" means:** this computer and the Homebase cloud agree. It does *not* mean another device has downloaded the files yet.
 
@@ -39,12 +42,14 @@ A deleted file goes to **Recently deleted** in the Homebase cloud for 30 days, t
 
 These files are never synced, so Homebase's file counts will be lower than the file manager's:
 - Windows: `desktop.ini`, `Thumbs.db`, `ehthumbs.db`, `$RECYCLE.BIN`, `System Volume Information`
-- macOS: `.DS_Store`, `._*`
+- macOS: `.DS_Store`, `._*`, a folder's custom `Icon` file, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.DocumentRevisions-V100`, `.apdisk`
+- Linux (KDE): `.directory`
 - Office temp files: `~$*`, `~*.tmp`
 - LibreOffice locks: `.~lock.*#`
-- vim swap files
-- partial downloads: `*.crdownload`, `*.part`
-- OneDrive's and Dropbox's own folder markers
+- vim swap files: `.*.swp`, `.*.swx`
+- partial downloads: `*.crdownload`, `*.part`, `*.partial`, `*.download`
+- other sync apps' own files: `.dropbox`, `.dropbox.cache`, OneDrive's hidden `.<GUID>` folder marker, Google Drive's `.tmp.drivedownload` and `.tmp.driveupload`
+- Homebase's own: `.hbsync` and `.hbsync-shared`
 - anything `.hbsync/ignore` names
 
 ## Moving a user off another cloud drive

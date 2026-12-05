@@ -5,7 +5,7 @@ Anything you put in your Homebase folder (`Homebase` in your home folder, unless
 - **Add, edit, move or delete** files there like in any other folder. The change shows up everywhere.
 - **Deleted files** go to *Recently deleted* in your Homebase cloud for 30 days. Restore them from the tray menu: *Recently deleted… → Restore*.
 - **Big deletes wait for you.** If you delete a large share of your files at once, Homebase asks you to confirm in the tray ("Review N deletions…") before anything leaves your Homebase cloud.
-- **Sync status:** the first line of the tray menu says "Up to date" or "N items waiting".
+- **Sync status:** the tray menu says "Up to date" or "N items waiting", in the line under your Homebase address.
 - **Your Desktop, Documents and Pictures** can be synced where they are (tray → "Set up this computer…"). They don't move into the Homebase folder. Other computers' Desktops show up under `Desktops/`, and things people share with you under `Shared/`.
 - **Leave the hidden `.hbsync` folder alone.** The one exception is `.hbsync/ignore`, which you can use to keep files on this computer only.
 

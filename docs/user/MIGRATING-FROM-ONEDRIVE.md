@@ -80,11 +80,17 @@ You don't have to wait for Homebase to finish uploading. Uninstalling OneDrive d
 Then quit OneDrive and run its own uninstaller:
 
 ```powershell
+# Find the uninstaller first: installed for one user, for all users, or with Windows itself.
+$places = "$env:LOCALAPPDATA\Microsoft\OneDrive", "$env:ProgramFiles\Microsoft OneDrive", "${env:ProgramFiles(x86)}\Microsoft OneDrive"
+$setup = Get-ChildItem $places -Recurse -Filter OneDriveSetup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $setup) { $setup = Get-Item "$env:SystemRoot\System32\OneDriveSetup.exe", "$env:SystemRoot\SysWOW64\OneDriveSetup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if (-not $setup) { throw "OneDriveSetup.exe not found: uninstall OneDrive from Windows' Settings > Apps instead" }
 $od = Get-Process OneDrive -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($od) { & $od.Path /shutdown }
-$setup = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\OneDrive" -Recurse -Filter OneDriveSetup.exe | Select-Object -First 1
 Start-Process $setup.FullName -ArgumentList '/uninstall' -Wait
 ```
+
+In our migration OneDrive was installed for one user (the first place); the other places are where OneDrive is known to be when it is installed for all users, and were not tried.
 
 We used `OneDriveSetup.exe /uninstall` rather than `winget uninstall Microsoft.OneDrive`, because winget may first ask to accept source terms. **What stays behind:**
 - the `C:\Users\<you>\OneDrive` folder and every downloaded file in it
@@ -93,7 +99,7 @@ We used `OneDriveSetup.exe /uninstall` rather than `winget uninstall Microsoft.O
 Delete nothing at onedrive.live.com until step 7 is done.
 
 ### 9. Retire the old OneDrive folder and its links
-Do this only **after** OneDrive is uninstalled *and* Homebase is fully synced: `hbsync.exe status --json` should show `"pending": 0` and `"error": null` for every folder. (The `done` figure only covers the last sync run, so it's not a total.) While OneDrive is still running, removing its folder counts as deleting your files, and the deletion syncs to OneDrive online.
+Do this only **after** OneDrive is uninstalled *and* Homebase is fully synced: the tray says "Up to date" (step 7), and `hbsync.exe status --json` shows `"state": "idle"`, `"pending": 0`, `"error": null` and `"held_deletes": null` for every folder. `pending` and `error` alone are not enough: both also read so while a sync is still starting or running. (The `done` figure only covers the last sync run, so it's not a total.) While OneDrive is still running, removing its folder counts as deleting your files, and the deletion syncs to OneDrive online.
 
 **1. Find what still points to OneDrive.** In our migration, the only hits were:
 - **Quick Access:** 3 pinned folders, plus "frequent folders" that Windows adds by itself. Removing one frequent folder makes Windows promote the next, so repeat until none are left. Use the item's *Remove from Quick Access* verb (Danish: *Fjern fra Hurtig adgang*). `unpinfromhome` didn't work for frequent folders whose target no longer exists. Then pin the new location with `pintohome`.
