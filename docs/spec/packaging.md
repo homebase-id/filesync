@@ -59,7 +59,10 @@ drive "the Filesync drive", as the owner's pages do). A test checks both names a
 - **Mac binaries need header room** for Conveyor's Sparkle loader and its signing: linked with
   `-Wl,-headerpad,0xFF`, all three.
 - **One execution alias per MSIX app.** Conveyor's is the tray's, so `hbsync` isn't on the
-  Windows PATH from the MSIX; the command line on Windows comes with the zip.
+  Windows PATH from the MSIX. It is in the package, and runs by its full path
+  (`(Get-AppxPackage *HomebaseFilesync*).InstallLocation`, then `hbsync.exe`; seen on an
+  installed 0.51.0 on Windows ARM, `status` against the running daemon); on the PATH, the
+  command line on Windows comes with the zip.
 - **Conveyor's Mac defaults** ask for the camera and the microphone and say "Proprietary":
   turned off, and the licence set.
 - **Its Linux desktop entry** had invalid categories (`GTK;Gnome;`): set to
@@ -77,6 +80,27 @@ drive "the Filesync drive", as the owner's pages do). A test checks both names a
   update from the feed there and doesn't start (found with v0.2.0's signed ARM package), so the
   install test blocks the update site. The macOS update (Sparkle) likewise waits for a
   real Mac and a properly signed app.
+
+## The pages for people and agents
+
+`docs/user` holds three pages that every package carries, so that a person, or an AI agent
+working on their computer, finds what the installed version does without the network:
+`README.md` (what the Homebase folder is, deletes, status), `AGENTS.md` (rules for an agent
+working in a synced folder, how to read the status) and `MIGRATING-FROM-ONEDRIVE.md` (a
+playbook from a real migration on Windows). The folder is an input of every package in
+`conveyor.conf`, so whatever is in it ships, and is replaced with each version:
+
+| | Where |
+|---|---|
+| Windows | the top of the package (`InstallLocation`), and of the zip |
+| macOS | `Homebase Filesync.app/Contents/Resources` (anywhere else in the app breaks its signature's seal) |
+| Linux | `/usr/lib/homebase/homebase-filesync/`, and the top of the tarball |
+
+The workflow checks each package for them (the tarball and the zip where the site is made,
+the others where they are installed). Nothing points an agent there yet: a page in the
+Homebase folder that says where they are is its own issue. A change to what these pages
+describe (a menu item's words, the mass-delete guard's numbers, what is never synced, a
+command) changes them in the same PR.
 
 ## The release workflow
 

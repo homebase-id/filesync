@@ -179,6 +179,11 @@ jobs:
           EOF
           conveyor -f unsigned.conf -Kapp.version="$VERSION" --console=plain make site
           mv output ../site
+      # The pages for people and agents (docs/user, an input in conveyor.conf) are in the
+      # tarball and the zip (the other packages are looked into where they are installed).
+      - run: |
+          tar tzf site/homebase-filesync-$VERSION-linux-amd64.tar.gz | grep 'AGENTS\.md$'
+          unzip -l site/homebase-filesync-$VERSION-windows-amd64.zip | grep 'AGENTS\.md$'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site
@@ -311,6 +316,7 @@ jobs:
           plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist" | grep -Fx homebase-filesync
           "$app/Contents/MacOS/homebase-filesync" --version
           "$app/Contents/Helpers/hbsync" --version
+          test -s "$app/Contents/Resources/AGENTS.md"
           hdiutil detach "$mount"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -466,6 +472,7 @@ jobs:
             hbsync --version
             homebase-filesync --version
             desktop-file-validate /usr/share/applications/id.homebase.filesync.desktop
+            test -s /usr/lib/homebase/homebase-filesync/AGENTS.md
             dnf -y -q remove homebase-filesync >/dev/null
             test ! -e /usr/bin/hbsync'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -500,6 +507,7 @@ jobs:
             hbsync --version
             homebase-filesync --version
             desktop-file-validate /usr/share/applications/id.homebase.filesync.desktop
+            test -s /usr/lib/homebase/homebase-filesync/AGENTS.md
             test -f /etc/apt/sources.list.d/homebase-filesync.sources
             apt-get remove -y -qq homebase-filesync >/dev/null
             test ! -e /usr/bin/hbsync'
@@ -547,6 +555,8 @@ jobs:
           $p = Get-AppxPackage HomebaseFilesync
           if (-not $p) { throw "not installed" }
           Write-Output "installed $($p.PackageFullName), publisher $($p.Publisher)"
+          # The pages for people and agents (docs/user), at the top of the package.
+          if (-not (Test-Path (Join-Path $p.InstallLocation AGENTS.md))) { throw "no AGENTS.md in the package" }
           # The tray's app declares cloud files, or Windows won't let it register the sync root.
           $app = (Get-AppxPackageManifest $p).Package.Applications.Application | Where-Object Id -eq HomebaseFilesync
           if (-not ($app.Extensions.Extension | Where-Object Category -eq windows.cloudFiles)) { throw "no cloud files extension" }
