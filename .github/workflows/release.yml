@@ -62,7 +62,9 @@ jobs:
           fi
 
   # The three programs per platform, staged as Conveyor takes them: `tray` and `cli` are the
-  # folders of the tray and of the daemon and command line (a Mac app's MacOS and Helpers).
+  # folders of the tray and of the daemon and command line (a Mac app's MacOS and Helpers),
+  # `docs` the folder of the pages for people and agents (docs/user): the top of what is
+  # installed, a Mac app's Resources.
   build:
     needs: version
     strategy:
@@ -71,12 +73,12 @@ jobs:
         include:
           # Static (musl): runs on any distribution, whatever its glibc. Each on a runner of
           # its own architecture (GitHub's ARM runners), so that the smoke test runs it.
-          - { stage: linux-amd64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, tray: bin, cli: bin }
-          - { stage: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, tray: bin, cli: bin }
-          - { stage: mac-amd64, os: macos-latest, target: x86_64-apple-darwin, tray: MacOS, cli: Helpers }
-          - { stage: mac-aarch64, os: macos-latest, target: aarch64-apple-darwin, tray: MacOS, cli: Helpers }
-          - { stage: windows-amd64, os: windows-latest, target: x86_64-pc-windows-msvc, tray: ., cli: ., exe: .exe }
-          - { stage: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc, tray: ., cli: ., exe: .exe }
+          - { stage: linux-amd64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, tray: bin, cli: bin, docs: . }
+          - { stage: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, tray: bin, cli: bin, docs: . }
+          - { stage: mac-amd64, os: macos-latest, target: x86_64-apple-darwin, tray: MacOS, cli: Helpers, docs: Resources }
+          - { stage: mac-aarch64, os: macos-latest, target: aarch64-apple-darwin, tray: MacOS, cli: Helpers, docs: Resources }
+          - { stage: windows-amd64, os: windows-latest, target: x86_64-pc-windows-msvc, tray: ., cli: ., docs: ., exe: .exe }
+          - { stage: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc, tray: ., cli: ., docs: ., exe: .exe }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -86,6 +88,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       TRAY: stage/${{ matrix.stage }}/${{ matrix.tray }}
       CLI: stage/${{ matrix.stage }}/${{ matrix.cli }}
+      DOCS: stage/${{ matrix.stage }}/${{ matrix.docs }}
       EXE: ${{ matrix.exe }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       # The C runtime linked in: no VC++ redistributable needed.
@@ -120,9 +123,10 @@ jobs:
       - name: Stage
         run: |
           out=target/$TARGET/dist
-          mkdir -p "$TRAY" "$CLI"
+          mkdir -p "$TRAY" "$CLI" "$DOCS"
           cp "$out/homebase-filesync$EXE" "$TRAY/"
           cp "$out/hbsync$EXE" "$out/hbsyncd$EXE" "$CLI/"
+          cp docs/user/README.md docs/user/AGENTS.md docs/user/MIGRATING-FROM-ONEDRIVE.md "$DOCS/"
       # Static, whatever `file` calls it on this architecture.
       - if: runner.os == 'Linux'
         run: if file "$CLI"/* | grep -vE "static-pie linked|statically linked"; then exit 1; fi
@@ -179,6 +183,11 @@ jobs:
           EOF
           conveyor -f unsigned.conf -Kapp.version="$VERSION" --console=plain make site
           mv output ../site
+      # The pages for people and agents (docs/user) are in the tarball and the zip (the other
+      # packages are looked into where they are installed).
+      - run: |
+          tar tzf site/homebase-filesync-$VERSION-linux-amd64.tar.gz | grep -E '(^|/)AGENTS\.md$'
+          unzip -l site/homebase-filesync-$VERSION-windows-amd64.zip | grep -E '(^|[/ ])AGENTS\.md$'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site
@@ -311,6 +320,7 @@ jobs:
           plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist" | grep -Fx homebase-filesync
           "$app/Contents/MacOS/homebase-filesync" --version
           "$app/Contents/Helpers/hbsync" --version
+          test -s "$app/Contents/Resources/AGENTS.md"
           hdiutil detach "$mount"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -466,6 +476,7 @@ jobs:
             hbsync --version
             homebase-filesync --version
             desktop-file-validate /usr/share/applications/id.homebase.filesync.desktop
+            test -s /usr/lib/homebase/homebase-filesync/AGENTS.md
             dnf -y -q remove homebase-filesync >/dev/null
             test ! -e /usr/bin/hbsync'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -500,6 +511,7 @@ jobs:
             hbsync --version
             homebase-filesync --version
             desktop-file-validate /usr/share/applications/id.homebase.filesync.desktop
+            test -s /usr/lib/homebase/homebase-filesync/AGENTS.md
             test -f /etc/apt/sources.list.d/homebase-filesync.sources
             apt-get remove -y -qq homebase-filesync >/dev/null
             test ! -e /usr/bin/hbsync'
@@ -547,6 +559,10 @@ jobs:
           $p = Get-AppxPackage HomebaseFilesync
           if (-not $p) { throw "not installed" }
           Write-Output "installed $($p.PackageFullName), publisher $($p.Publisher)"
+          # The pages for people and agents (docs/user), at the top of the package.
+          foreach ($page in "README.md", "AGENTS.md", "MIGRATING-FROM-ONEDRIVE.md") {
+            if (-not (Test-Path (Join-Path $p.InstallLocation $page))) { throw "no $page in the package" }
+          }
           # The tray's app declares cloud files, or Windows won't let it register the sync root.
           $app = (Get-AppxPackageManifest $p).Package.Applications.Application | Where-Object Id -eq HomebaseFilesync
           if (-not ($app.Extensions.Extension | Where-Object Category -eq windows.cloudFiles)) { throw "no cloud files extension" }
