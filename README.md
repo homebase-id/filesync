@@ -147,6 +147,13 @@ Good to know:
   | Quiet after | **3 s** | 117 s |
   | CPU | **2.5 s** | 48 s |
   | Memory afterwards | **16 MB** | 622 MB |
+
+  What the memory rows count: Dropbox's are all of its processes. Homebase Drive is two
+  processes, the sync daemon (`hbsyncd`) and the tray app, and these runs didn't record them
+  one by one, so its rows above may be the daemon alone. Counted process by process in Task
+  Manager on a Windows 11 ARM laptop (December 2026), Homebase Drive idle: 12.8 MB for the
+  daemon, 6.4 MB for the tray app and 1.6 MB for Windows' Runtime Broker that comes with a
+  packaged app, 20.8 MB in all; 43 MB in all while it backed up 80 GB.
 - **Every file is hashed in full with BLAKE3,** one of the fastest cryptographic hashes there
   is, while the file is read. The hash goes along with each file and is checked on the way
   back: a file that doesn't match is refused and downloaded again. The hash also tells real
