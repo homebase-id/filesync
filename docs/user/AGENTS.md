@@ -55,3 +55,5 @@ These files are never synced, so Homebase's file counts will be lower than the f
 ## Moving a user off another cloud drive
 
 Follow [MIGRATING-FROM-ONEDRIVE.md](MIGRATING-FROM-ONEDRIVE.md). Read it **before** taking any step. The order of steps matters, and getting it wrong creates thousands of duplicate files.
+
+On Windows, an agent that runs inside an app package (the Claude desktop app is one) can't change the user's registry: its changes look done and never reach Windows. The playbook's step 9 says what to do instead.

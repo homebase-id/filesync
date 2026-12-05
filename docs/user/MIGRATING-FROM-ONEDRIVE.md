@@ -45,7 +45,13 @@ Do the same for Desktop, Documents and every other folder you're keeping. Wait u
 In OneDrive: *Settings → Sync and backup → Manage back up*. Switch off each folder, and let OneDrive move the files back to `C:\Users\<you>\…`. **Don't copy anything yourself.** Then check the counts.
 
 ### 4. Check that every redirect is gone
-Run the step 1 command again. Nothing should contain `OneDrive`. Fix leftovers, usually Camera Roll, by pointing them at the matching folder under `%USERPROFILE%\Pictures`.
+Run the step 1 command again. Nothing should contain `OneDrive`. Fix leftovers, usually Camera Roll, by pointing them at the matching folder under `%USERPROFILE%\Pictures`. For example:
+
+```powershell
+Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -Name '{767E6811-49CB-4273-87C2-20F355E1085B}' -Value '%USERPROFILE%\Pictures\Camera Roll' -Type ExpandString
+```
+
+**An AI agent can't always make this change itself:** see "The user's registry, from inside an app" in step 9. Give the user the command to run in their own PowerShell window.
 
 ### 5. Turn on Homebase sync for those folders
 Tray menu → **"Set up this computer…"** → **Sync** next to Desktop, Documents, Pictures, and Music and Videos if wanted. They are synced where they are. If the page says another app syncs a folder, step 4 isn't done for it.
@@ -92,9 +98,17 @@ Start-Process $setup.FullName -ArgumentList '/uninstall' -Wait
 
 In our migration OneDrive was installed for one user (the first place); the other places are where OneDrive is known to be when it is installed for all users, and were not tried.
 
-We used `OneDriveSetup.exe /uninstall` rather than `winget uninstall Microsoft.OneDrive`, because winget may first ask to accept source terms. **What stays behind:**
+We used `OneDriveSetup.exe /uninstall` rather than `winget uninstall Microsoft.OneDrive`, because winget may first ask to accept source terms.
+
+**The uninstaller is not enough on current Windows 11.** Recent OneDrive versions (seen with 26.x on 25H2) also install an app package, `Microsoft.OneDriveSync`, and `/uninstall` leaves it registered. Remove it too:
+
+```powershell
+Get-AppxPackage *OneDriveSync* | Remove-AppxPackage
+```
+
+**What else stays behind:**
 - the `C:\Users\<you>\OneDrive` folder and every downloaded file in it
-- the user environment variables `OneDrive` and `OneDriveConsumer`, which still point to that folder (step 9 clears them)
+- a "OneDrive" entry with a blank icon in Explorer's sidebar, the user environment variables `OneDrive` and `OneDriveConsumer` (they still point to that folder), and OneDrive's program folder (step 9 clears all three)
 
 Delete nothing at onedrive.live.com until step 7 is done.
 
@@ -104,11 +118,7 @@ Do this only **after** OneDrive is uninstalled *and* Homebase is fully synced: t
 **1. Find what still points to OneDrive.** In our migration, the only hits were:
 - **Quick Access:** 3 pinned folders, plus "frequent folders" that Windows adds by itself. Removing one frequent folder makes Windows promote the next, so repeat until none are left. Use the item's *Remove from Quick Access* verb (Danish: *Fjern fra Hurtig adgang*). `unpinfromhome` didn't work for frequent folders whose target no longer exists. Then pin the new location with `pintohome`.
 - **A leftover shortcut** OneDrive drops into Documents: `Shortcut to Documents (OneDrive - Personal).lnk` (Danish: `Genvej til Dokumenter (OneDrive - Personligt).lnk`). Recycle it.
-- **The user environment variables** `OneDrive` and `OneDriveConsumer`. Uninstalling doesn't remove them. Clear them:
-
-```powershell
-'OneDrive','OneDriveConsumer' | % { [Environment]::SetEnvironmentVariable($_, $null, 'User') }
-```
+- **The user environment variables** `OneDrive` and `OneDriveConsumer`. Uninstalling doesn't remove them. The cleanup command in part 3 clears them.
 
 Places worth scanning that were clean for us:
 - `.lnk` and `.url` files in Desktop, Documents, the Start menu (user and all users), Quick Launch/taskbar, SendTo and Links
@@ -128,7 +138,52 @@ Path mapping for anything you repoint:
 Rename-Item "$env:USERPROFILE\OneDrive" 'OneDrive (old - use Homebase)'
 ```
 
-**3. Let the user decide when to delete it.** A few weeks later is sensible, once nothing has turned out to be missing. It holds exactly what's already in Homebase, so this is the user's call, never an agent's cleanup.
+**3. Remove OneDrive from Explorer's sidebar.** OneDrive's uninstaller leaves its sidebar registration behind: a **"OneDrive" entry with a blank white icon** under Home and Gallery. It shows an error when clicked, and right-clicking offers no way to remove it. Users rightly read that as "OneDrive is still here". Two keys in the user's registry cause it (the first two below).
+
+**The user runs this cleanup command** in their own PowerShell window: Start → type *PowerShell* → Enter, no admin needed. It removes the sidebar registration, the leftover environment variables and OneDrive's other leftover user settings, lists any Windows folder still pointing into OneDrive, then restarts Explorer:
+
+```powershell
+$keys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{018D5C66-4533-4307-9B53-224DE2ED1FE6}',
+        'HKCU:\Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}',
+        'HKCU:\Software\Classes\WOW6432Node\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}',
+        'HKCU:\Software\Microsoft\OneDrive',
+        'HKCU:\Software\Classes\grvopen'
+foreach ($k in $keys) { if (Test-Path $k) { Remove-Item $k -Recurse -Force; "Removed $k" } }
+Remove-ItemProperty 'HKCU:\Environment' -Name OneDrive, OneDriveConsumer -ErrorAction SilentlyContinue
+Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StorageProviderStatus' -Name OneDrive -ErrorAction SilentlyContinue
+Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' | ForEach-Object { $_.PSObject.Properties | Where-Object { $_.Name -like 'Uninstall *' -and $_.Value -like '*Microsoft\OneDrive*' } | ForEach-Object { Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $_.Name; "Removed startup entry $($_.Name)" } }
+"Still pointing into OneDrive:"; (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders').PSObject.Properties | Where-Object { "$($_.Value)" -match 'OneDrive' } | ForEach-Object { "  $($_.Name) = $($_.Value)" }
+Stop-Process -Name explorer -Force; Start-Sleep 3; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+```
+
+If it lists anything under "Still pointing into OneDrive", repoint that value (see step 4).
+
+Seen on Windows 11 25H2 (ARM64): once the first two keys were really gone from the user's registry and Explorer had restarted, the entry was gone. Only for a personal OneDrive: a work or school OneDrive registers under other ids.
+
+> **The user's registry, from inside an app.** An AI agent that runs inside a Windows app package (the Claude desktop app is one) must not change the user's registry (`HKCU`) with its own commands. Its commands, and the admin processes they start, get a **filtered view of `HKCU`**: keys that Explorer sees can be invisible to the agent, and a delete or change often lands in the app's private copy only. On the PC we migrated, every `HKCU` change the agent made looked successful to it and never reached the real registry: the sidebar keys, the environment variables and the Camera Roll path. File changes, removing an app package, Quick Access changes (made through Explorer) and `HKLM` policy writes did take effect.
+>
+> **So:** write the command and have the user paste it into **their own PowerShell window**, which reaches the real registry. That is much faster than walking them through Registry Editor, whose *Find* takes hours. Confirm the result from the user's side (the command's output, a screenshot), never from your own view. If you can't tell what Explorer reads, a Process Monitor trace (Sysinternals) of Explorer restarting shows it.
+
+**OneDrive's leftover program folder** `%LOCALAPPDATA%\Microsoft\OneDrive` can go too. Windows keeps starting parts of it (`FileCoAuth.exe`, and Explorer loads `FileSyncShell64.dll`), so it stays locked. Renaming each file first works, because Windows allows renaming files that are in use. Then stop `explorer`, `FileCoAuth` and `UserOOBEBroker`, and delete the folder.
+
+These did **not** remove the sidebar entry on their own, so don't spend time on them:
+- setting `System.IsPinnedToNameSpaceTree = 0`
+- the machine-wide policy below
+- resetting Explorer's saved sidebar state (`Modules\NavPane\ExpandedState`)
+
+**Optional: keep Windows from reinstalling OneDrive.** A machine-wide policy does it. It turns OneDrive off for **every** user of the PC, so it is the owner's decision, and it needs one admin approval:
+
+```powershell
+$cmd = "New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive' -Force | Out-Null; " +
+       "New-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OneDrive' -Name DisableFileSyncNGSC -Value 1 -PropertyType DWord -Force | Out-Null"
+Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-Command',$cmd -Wait
+```
+
+To undo it, delete the `DisableFileSyncNGSC` value.
+
+**Also check the wallpaper.** Windows keeps the wallpaper path per virtual desktop, under `HKCU\…\Explorer\VirtualDesktops\Desktops\{…}\Wallpaper`. If the picture lived in OneDrive, that path is now broken.
+
+**4. Let the user decide when to delete it.** A few weeks later is sensible, once nothing has turned out to be missing. It holds exactly what's already in Homebase, so this is the user's call, never an agent's cleanup.
 
 ## Things that look wrong but aren't
 - **"91 GB" vs "84.5 GB" for the same files.** It's decimal GB vs. binary GiB, not missing data.
