@@ -4,7 +4,7 @@ Open work first, in order: what to fix, what to build next, then later and conti
 What is built is under **=== DONE ===** at the end, by layer, as it was planned bottom-up.
 Decisions referenced here are in [foundations.md](foundations.md).
 
-Status (2026-12-02): v0.51.0. It syncs folders with a live Homebase on Windows,
+Status (2026-12-05): v0.51.1. It syncs folders with a live Homebase on Windows,
 macOS and Linux, with the tray, the daemon and the CLI, role folders, the folders other
 identities share (to read, or to edit), filters, Recently deleted and signed installers that
 update themselves; a state DB too old or damaged to use is set aside and the folder set up

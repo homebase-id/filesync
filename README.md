@@ -40,7 +40,8 @@ After an update of the Linux package, Homebase Drive restarts into the new versi
 once nothing is syncing or paused and you haven't used it for ten minutes. Until then the menu
 offers **Restart Homebase Drive to finish the update**.
 
-Your Homebase needs odin-core v0.1.997 or newer.
+Your Homebase needs odin-core v0.1.997 or newer. To change files in a folder someone shares
+with you for editing, their Homebase needs odin-core v0.1.1005 or newer.
 
 ## Using it
 
