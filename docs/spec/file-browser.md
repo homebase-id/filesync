@@ -47,11 +47,12 @@ Five top-level folders have fixed node ids, the same on every drive: Documents
 place, from its own Documents folder and so on, never inside the main folder.
 - Recognise them by `uniqueId`, never by name: show the role's icon (the schema suggests Fluent UI
   System Icons), perhaps listed first at the top. A plain folder with the same name is listed too.
-- Otherwise they are ordinary folders: list, open, upload into them, rename and delete them as any other.
+- Otherwise they are ordinary folders: list, open, upload into them and rename them as any other.
+  Moving and deleting one follow "Special folders" below.
 - Never create one with a new random id: if the role's id is in Recently deleted, restore it
   (Homebase refuses a second node with the same `uniqueId`). Creating them is the desktops' job.
-- Deleting one while a computer syncs it doesn't last: that computer brings it back, with what
-  was in it, at its next sync. Say so before deleting one; don't upload into a deleted one.
+- An empty one may be deleted (below). That doesn't last while a computer syncs it: the computer
+  brings it back at its next sync. Say so before deleting one; don't upload into a deleted one.
 
 ## Desktops
 A top-level folder with the fixed node id `475d49e0-c0b4-4cbc-8090-2f2cb1e9dc69`, named `Desktops`
@@ -60,15 +61,43 @@ computer's own Desktop; the computers show the other computers' Desktops in thei
 - Recognise it by `uniqueId`, never by name: show it with a desktop icon (Fluent "Desktop"),
   perhaps beside the role folders. A plain folder with the same name is listed too (the
   computers name Desktops `Desktops (conflict 1)` beside one).
-- Each folder in it is an ordinary folder: list, open, upload into it, edit, rename or delete what
-  is in it, as any other; it reaches that computer's Desktop.
-- Never create Desktops or a computer's folder in it: the computers make them. Restore one that
-  is in Recently deleted.
-- Deleting Desktops, or a computer's folder in it, lasts only while no computer syncs that
-  Desktop: one that does brings it back, with what was in it, at its next sync. Say so before
+- Each folder in it is one computer's Desktop, known by where it is (its id is the computer's own):
+  list, open, upload into it, edit, rename or delete what is in it, as any other; it reaches that
+  computer's Desktop. Moving and deleting the folder itself follow "Special folders" below.
+- Never create Desktops or a computer's folder in it: the computers make them. So directly in
+  Desktops the file browser offers no new folder and takes no folder moved in; files may go there.
+  Restore one that is in Recently deleted.
+- Deleting an empty Desktops, or an empty computer's folder in it (below), lasts only while no
+  computer syncs that Desktop: one that does brings it back at its next sync. Say so before
   deleting one (a computer no longer used can go for good). A computer's folder moved out of
   Desktops is still synced by that computer, which knows it by its id; but the purge keeps only
-  folders in Desktops (below), so don't move one out.
+  folders in Desktops (below), so the file browser doesn't move one out.
+
+## Special folders
+The role folders, Desktops and each computer's folder in Desktops are synced in place by
+computers, so the file browser holds them where they are and deletes them only when empty. These
+are rules of the file browser alone (chat-kmp, from 2026-12-07): the computers sync as before, and
+a computer still deletes what its user deletes.
+- **Not moved.** A role folder and Desktops stay at the top, a computer's folder stays in Desktops:
+  don't offer Move for one, and skip one in a moved selection. A role folder or Desktops found below
+  the top (moved before these rules, or by another client) may go back to the top, and nowhere else.
+- **Deleted only when empty.** Before the confirmation, look for every special folder the delete
+  would take: the selected ones, and a role folder or Desktops anywhere below a selected folder
+  (find them by their fixed ids and walk up their `groupId`s). One that holds a live node is kept:
+  name it, and say how to let it go (stop syncing it on each computer, then delete what is in it;
+  for Desktops, empty and delete each computer's folder first). Then ask about the rest of the
+  selection, without a folder a kept one is in. Removed nodes in it don't count: a folder emptied
+  first can be deleted.
+- **Checked again as the delete runs.** A file can sync in during the confirmation, so ask again
+  about each special folder as it is reached, after the server's query hold-back, and keep one that
+  now holds a live node, with what is in it.
+- **A computer's folder is known only by where it is,** so any folder directly in Desktops counts as
+  one, also one a user put there before these rules.
+- **Deleting for good.** "Delete forever" and emptying Recently deleted leave an item holding a
+  special folder that was deleted with something in it (what was deleted from it earlier doesn't
+  count), and every chosen item around it; they delete the rest, and say to restore it and empty
+  it. The 30-day purge is unchanged (below): it is every client's rule, and a browser that purged
+  differently would change nothing.
 
 ## Recovered files
 A top-level folder with the fixed node id `fa4646cb-2df0-4f18-a3c6-1fc2b2f6ac4b`, named
@@ -254,6 +283,8 @@ filesync's own rules are in its node schema ("Recently deleted") and the engine'
   what was deleted from it before (a sub-folder deleted first). Taking only what was deleted with it leaves the
   folder holding the earlier delete, so it stays. Take it as you listed it: a removal that arrived below it
   after the user looked stays, and so does its folder (the desktop does the same since 2026-10-20).
+- **Emptying leaves special folders deleted with something in them** ("Special folders", "Deleting for
+  good"); the 30-day purge doesn't.
 - **Deleting for good** (emptying, or the 30-day purge) takes removed nodes only, never a live node: a folder
   holding a live node, or a removed node that isn't going, stays with the folders it is in, emptied of the
   rest. So a removed folder still holding a live node stays in Recently deleted, restorable; it never goes for
