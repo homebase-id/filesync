@@ -832,7 +832,7 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   chat-kmp #3069, #3075, and live on the dev server 2026-12-07: a member with no other
   `Write` added a file and a folder and changed the owner's files). Edit to View: the rows
   first, then the circle's `Write` goes once no row of the group says Edit any more
-  (**[verified]** live, about 30 s apart; the member's computer goes by the rows, so it
+  (**[verified]** live, 24 s apart; the member's computer goes by the rows, so it
   holds its own writes back from then on). A row's `permissions` come as
   odin-core's flag names (`"read"`, `"read, write"`, `"readWrite"` = read, write, react and
   comment): the client reads them, and refuses a write to a file no row gives `Write` on
