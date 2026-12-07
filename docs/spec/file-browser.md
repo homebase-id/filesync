@@ -206,6 +206,15 @@ the rows of the circles that member is in: a computer of yours gives it the othe
 it is online (the app could, holding the same keys: it doesn't yet). Until then members of
 those circles don't see it.
 
+A row that says Edit lets a member write only where one of their circles grants the drive
+`Write`, as the server checks both (API notes, "Whether it may"). Shared with one person,
+that is the "Filesync editors" circle, which they join; shared with a group, it is the
+group's own circle, granted `Write` before the first Edit row is written and kept while
+any row of the group on the drive says Edit. Taking Edit back: the rows first, then the
+circle's `Write` once no Edit row of the group is left. A group's members never join the
+editors circle. The computers copy rows as they are and change no circle, so their
+uploads into a folder a group may edit stay editable for that group.
+
 ## Downloading
 - Fetch payload `sync_data` and decrypt it with the file's key (AES-CBC, the same as other
   encrypted payloads; on a private drive with the payload's IV, above).

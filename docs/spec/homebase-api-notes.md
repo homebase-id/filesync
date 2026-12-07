@@ -822,9 +822,18 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
 - **Whether it may.** Their server asks drive `Write` and, for a file there already, a live
   share row with `Write` on it (**[verified]** odin-core
   `DriveStorageServiceBase.AssertMemberMayWriteAsync`, `DriveAclAuthorizationService
-  .CallerMayAsync`). "Edit" in the Homebase app gives both: the row, and membership of the
-  app's "Filesync editors" circle (slug `filesync-edit`), which grants drive `Write`
-  (**[verified]** chat-kmp `FilesyncSharing.share`, and live). A row's `permissions` come as
+  .CallerMayAsync`). "Edit" in the Homebase app gives both: the row, and a circle that
+  grants drive `Write`. Shared with one person, that is the app's "Filesync editors" circle
+  (slug `filesync-edit`), which the person joins (**[verified]** chat-kmp
+  `FilesyncSharing.share`, and live). Shared with a group, it is the group's own circle,
+  which grants `Write` while one of its rows on the drive says Edit; its members never join
+  the editors circle, since a row of a circle that isn't one person's may ask only what
+  that circle grants (**[verified]** odin-core `DriveShareService.AssertCircleFitsAsync`;
+  chat-kmp #3069, #3075, and live on the dev server 2026-12-07: a member with no other
+  `Write` added a file and a folder and changed the owner's files). Edit to View: the rows
+  first, then the circle's `Write` goes once no row of the group says Edit any more
+  (**[verified]** live, about 30 s apart; the member's computer goes by the rows, so it
+  holds its own writes back from then on). A row's `permissions` come as
   odin-core's flag names (`"read"`, `"read, write"`, `"readWrite"` = read, write, react and
   comment): the client reads them, and refuses a write to a file no row gives `Write` on
   before sending. That refusal, and their server's of a write that was sent
