@@ -215,6 +215,23 @@ circle's `Write` once no Edit row of the group is left. A group's members never 
 editors circle. The computers copy rows as they are and change no circle, so their
 uploads into a folder a group may edit stay editable for that group.
 
+Stopping everything shared with a person or a group: withdraw every row of that circle (one
+`DELETE` per file, the files in Recently deleted too) and **keep the circle**. Never delete
+a circle that had rows. A member's computer takes its copy of a file off on the "no longer
+shared" tombstone, and the server makes that tombstone only while a row still names the
+member (**[verified]** odin-core `DriveStorageServiceBase.NoLongerSharedViewOf`). A
+withdrawn row does, so the tombstone comes whenever that computer next syncs, however long
+it was off. With the circle gone no row names its former members (inferred: read in
+odin-core for chat-kmp #3117, not tried): to them the file is only missing, and a desktop
+keeps such a copy. It asks for the file once a week, and removes its copy on a "not there"
+(404) said twice, never on a 403 (sync semantics §13, "Deleted for good by the sharer";
+`hbsync-engine` `feed::ask`). A computer that was online is no safer: it reads the feed
+after a withdrawal's notice, and finds no tombstone where the circle went meanwhile. So an
+audience without a live row is left out of the list of those you share with, and its
+circle stays on the identity (chat-kmp #3117). Known gap, not tried: a person taken out of
+a group is named by no row of it either, so their computers would keep their copies of
+what the group is shared.
+
 ## Downloading
 - Fetch payload `sync_data` and decrypt it with the file's key (AES-CBC, the same as other
   encrypted payloads; on a private drive with the payload's IV, above).
