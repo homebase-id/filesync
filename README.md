@@ -129,8 +129,8 @@ Good to know:
   | CPU | **0.8 s** | 11.1 s |
   | Written to disk | **11 MB** | 39 MB |
 
-  Idle, that's 27 times less CPU and 8 times less memory; while syncing, 14 times less memory
-  and less than half the CPU and disk writes. A laptop's battery barely notices it.
+  Idle, that's more than 25 times less CPU and 8 times less memory; while syncing, 14 times less
+  memory and less than half the CPU and disk writes. A laptop's battery barely notices it.
 
   On a Windows laptop (AMD Ryzen 9 6900HX, Windows 10, October 2026), Homebase Drive 0.9.1 and
   Dropbox 276 each syncing the same 127,000 files (288 GB). Memory is Task Manager's (the
