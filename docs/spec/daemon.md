@@ -1221,14 +1221,15 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
   instance's) has its own. Not a Cloud Files sync root, which versions up to 0.51 registered:
   inside a root Explorer shows a status on every item, and these ordinary files all showed
   "Sync pending" for good (filesync #573). The tray unregisters our roots (all of this
-  user's) at every start and at unlinking.
+  user's) once, at its first start or unlinking, and notes it in the state folder
+  (`sync-roots-retired`).
   - It is written by `reg.exe import` of a `.reg` file in the state folder (removed after),
     run outside the MSIX package: the tray starts `cmd.exe` with the desktop app policy that
     lets what it starts break away, and `cmd.exe` starts `reg.exe`. What the package writes
     under `HKCU` itself, `Software\Classes` too, goes to its private hive, where Explorer
     doesn't look (**[verified]** on Windows 11, #573). Cost: one `cmd.exe` and one
-    `reg.exe` when the entry is written; none at a start that finds it as it should be (two
-    registry reads).
+    `reg.exe` when the entry is written or removed; none at a start that finds it as it
+    should be (two registry reads), nor at unlinking where it isn't there (one).
   - A Quick access pin (older versions made one) comes off once the entry is written.
     Where it can't be written, the folder is pinned to Quick access instead, the first time.
   - Unlinking removes it (a `.reg` file that deletes the class, the entry and the desktop

@@ -6,7 +6,6 @@
 //! (`packaging/conveyor.conf`): without it listing fails and unregistering crashes.
 
 use windows::Storage::Provider::StorageProviderSyncRootManager;
-use windows::core::HSTRING;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
@@ -18,33 +17,21 @@ fn io(e: windows::core::Error) -> std::io::Error {
     std::io::Error::other(e.message())
 }
 
-/// Unregisters every sync root of ours this user has (of every identity and folder).
+/// Unregisters every sync root of ours this user has (of every identity and folder): their
+/// ids begin `HomebaseFilesync!<user SID>!`.
 pub(crate) fn retire() -> std::io::Result<()> {
     if !StorageProviderSyncRootManager::IsSupported().map_err(io)? {
         return Ok(());
     }
-    for id in ours(&prefix()?)? {
-        tracing::info!("retiring the sync root {id}");
-        StorageProviderSyncRootManager::Unregister(&HSTRING::from(id)).map_err(io)?;
-    }
-    Ok(())
-}
-
-/// Our sync roots of this user, by id.
-fn ours(prefix: &str) -> std::io::Result<Vec<String>> {
-    let mut found = Vec::new();
+    let ours = format!("{PROVIDER}!{}!", user_sid()?);
     for root in StorageProviderSyncRootManager::GetCurrentSyncRoots().map_err(io)? {
-        let id = root.Id().map_err(io)?.to_string();
-        if id.starts_with(prefix) {
-            found.push(id);
+        let id = root.Id().map_err(io)?;
+        if id.to_string().starts_with(&ours) {
+            tracing::info!("retiring the sync root {id}");
+            StorageProviderSyncRootManager::Unregister(&id).map_err(io)?;
         }
     }
-    Ok(found)
-}
-
-/// `HomebaseFilesync!<user SID>!`: an id is this and an account, the form Windows asks for.
-fn prefix() -> std::io::Result<String> {
-    Ok(format!("{PROVIDER}!{}!", user_sid()?))
+    Ok(())
 }
 
 /// This user's SID, `S-1-5-21-…`.

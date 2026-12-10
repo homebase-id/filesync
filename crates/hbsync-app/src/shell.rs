@@ -515,17 +515,33 @@ mod os {
         nav_pane::class_id(&format!("{identity}~{folder}"))
     }
 
-    /// The file a `.reg` text is imported through ([`nav_pane::import`]).
+    /// The file a `.reg` text goes through ([`nav_pane::ensure`]).
     fn reg_file(paths: &Paths) -> PathBuf {
         paths.state.join("nav-pane.reg")
     }
 
-    /// Puts the folder at the top of Explorer's navigation pane, unless it is there, and
-    /// retires the sync root earlier versions made it for that, whose files all showed "Sync
-    /// pending" (filesync #573). A folder decorated before (`!first`) may be pinned to Quick
-    /// access, by an older version or as the fallback below: it comes off once the entry is
-    /// written, so it isn't in the pane twice. Where the entry can't be written, the first
-    /// time pins it there instead.
+    /// Unregisters the sync roots versions up to 0.51 made the folder for the pane, whose
+    /// files all showed "Sync pending" (filesync #573): once, the note in the state folder
+    /// saying it was done.
+    fn retire_sync_roots(paths: &Paths) {
+        let done = paths.state.join("sync-roots-retired");
+        if done.exists() {
+            return;
+        }
+        match crate::sync_root::retire() {
+            Ok(()) => {
+                if let Err(e) = std::fs::write(&done, "") {
+                    tracing::info!("{}: {e}", done.display());
+                }
+            }
+            Err(e) => tracing::info!("the folder's sync root: {e}"),
+        }
+    }
+
+    /// Puts the folder at the top of Explorer's navigation pane, unless it is there. A folder
+    /// decorated before (`!first`) may be pinned to Quick access, by an older version or as
+    /// the fallback below: it comes off once the entry is written, so it isn't in the pane
+    /// twice. Where the entry can't be written, the first time pins it there instead.
     pub(super) fn nav_entry(
         paths: &Paths,
         folder: &Path,
@@ -533,24 +549,15 @@ mod os {
         icons: Icons<'_>,
         first: bool,
     ) {
-        if let Err(e) = crate::sync_root::retire() {
-            tracing::info!("the folder's sync root: {e}");
-        }
+        retire_sync_roots(paths);
         let written = icon_file(paths, icons.name, icons.ico, "ico").and_then(|icon| {
-            let class = entry(folder, identity);
-            let (target, icon) = (
-                folder.display().to_string(),
-                format!("{},0", icon.display()),
-            );
-            if nav_pane::opens(&class, &target, &icon) {
-                return Ok(false);
-            }
-            let shell32 = nav_pane::system32().join("shell32.dll");
-            let text =
-                nav_pane::adding(&class, NAME, &target, &icon, &shell32.display().to_string());
-            nav_pane::import(&text, &reg_file(paths))?;
-            nav_pane::announce();
-            Ok(true)
+            nav_pane::ensure(
+                &entry(folder, identity),
+                NAME,
+                folder,
+                &icon,
+                &reg_file(paths),
+            )
         });
         match written {
             Ok(true) if !first => quick_access(folder, false),
@@ -565,17 +572,10 @@ mod os {
     }
 
     pub(super) fn unregister(paths: &Paths, folder: &Path, identity: &str) {
-        let removed = nav_pane::import(
-            &nav_pane::removing(&entry(folder, identity)),
-            &reg_file(paths),
-        );
-        match removed {
-            Ok(()) => nav_pane::announce(),
-            Err(e) => tracing::info!("the folder in Explorer's navigation pane: {e}"),
+        if let Err(e) = nav_pane::remove(&entry(folder, identity), &reg_file(paths)) {
+            tracing::info!("the folder in Explorer's navigation pane: {e}");
         }
-        if let Err(e) = crate::sync_root::retire() {
-            tracing::info!("the folder's sync root: {e}");
-        }
+        retire_sync_roots(paths);
     }
 
     /// The file in a folder that carries its icon (built-in junk: never synced).

@@ -74,7 +74,7 @@ pub fn removing(class_id: &str) -> String {
 }
 
 #[cfg(windows)]
-pub use os::{announce, import, opens, system32};
+pub use os::{ensure, remove};
 
 #[cfg(windows)]
 mod os {
@@ -92,7 +92,53 @@ mod os {
     use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
     use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
-    use super::CLASSES;
+    use super::{CLASSES, adding, removing};
+
+    /// Puts the entry `class_id`, shown as `name` with the icon file `icon`, opening `folder`,
+    /// in the pane, unless it is there as that already; `scratch` is the file the `.reg` text
+    /// goes through. True when it wrote it.
+    pub fn ensure(
+        class_id: &str,
+        name: &str,
+        folder: &Path,
+        icon: &Path,
+        scratch: &Path,
+    ) -> std::io::Result<bool> {
+        let (folder, icon) = (
+            folder.display().to_string(),
+            format!("{},0", icon.display()),
+        );
+        let same = |a: Option<String>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
+        let there = same(
+            value(
+                class_id,
+                r"\Instance\InitPropertyBag",
+                Some("TargetFolderPath"),
+            ),
+            &folder,
+        ) && same(value(class_id, r"\DefaultIcon", None), &icon);
+        if there {
+            return Ok(false);
+        }
+        let shell32 = system32().join("shell32.dll");
+        let text = adding(
+            class_id,
+            name,
+            &folder,
+            &icon,
+            &shell32.display().to_string(),
+        );
+        import(&text, scratch)?;
+        Ok(true)
+    }
+
+    /// Takes the entry `class_id` out of the pane, where it is there.
+    pub fn remove(class_id: &str, scratch: &Path) -> std::io::Result<()> {
+        if value(class_id, "", None).is_some() {
+            import(&removing(class_id), scratch)?;
+        }
+        Ok(())
+    }
 
     fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
         s.as_ref().encode_wide().chain(Some(0)).collect()
@@ -108,7 +154,8 @@ mod os {
         ));
         let name = name.map(wide);
         let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
-        let mut buf = vec![0u16; 1024];
+        // The longest path Windows has, and its NUL.
+        let mut buf = vec![0u16; 32_768];
         let mut bytes = (buf.len() * 2) as u32;
         // SAFETY: NUL-terminated key and value names; `buf` holds `bytes` bytes.
         let status = unsafe {
@@ -129,24 +176,11 @@ mod os {
         String::from_utf16(&buf).ok()
     }
 
-    /// Whether the entry `class_id` is there, opening `folder` with `icon` (as [`super::adding`]
-    /// writes them).
-    pub fn opens(class_id: &str, folder: &str, icon: &str) -> bool {
-        let same = |a: Option<String>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
-        same(
-            value(
-                class_id,
-                r"\Instance\InitPropertyBag",
-                Some("TargetFolderPath"),
-            ),
-            folder,
-        ) && same(value(class_id, r"\DefaultIcon", None), icon)
-    }
-
     /// Imports the `.reg` text `text` through the file `file` (written, then removed), with
-    /// `reg.exe` run outside the MSIX package: started by a `cmd.exe` that may start what it
-    /// starts outside it. The same from a program that isn't packaged.
-    pub fn import(text: &str, file: &Path) -> std::io::Result<()> {
+    /// `reg.exe` run outside the MSIX package: started by a `cmd.exe` started with the
+    /// desktop app policy that lets what it starts break away (it stays inside itself). The
+    /// same from a program that isn't packaged. Then tells Explorer, so new windows show it.
+    fn import(text: &str, file: &Path) -> std::io::Result<()> {
         // A .reg file is UTF-16 with its mark, so any name or path goes through as it is.
         let bytes: Vec<u8> = std::iter::once(0xFEFFu16)
             .chain(text.encode_utf16())
@@ -164,27 +198,31 @@ mod os {
         );
         let done = run_letting_children_out(&cmd, &line);
         let _ = std::fs::remove_file(file);
-        match done? {
-            0 => Ok(()),
-            code => Err(std::io::Error::other(format!(
+        if let code @ 1.. = done? {
+            return Err(std::io::Error::other(format!(
                 "reg import ended with {code}"
-            ))),
+            )));
         }
-    }
-
-    /// Windows' `System32` folder.
-    pub fn system32() -> PathBuf {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        Path::new(&root).join("System32")
+        // SAFETY: no items, as SHCNE_ASSOCCHANGED wants.
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        Ok(())
     }
 
     /// Runs `line` with `program`, no window, and lets the processes it starts run outside
-    /// the MSIX package this one runs in. Its exit code.
+    /// the MSIX package this one runs in (std's `Command` can't pass that attribute on stable
+    /// Rust). Its exit code.
     fn run_letting_children_out(program: &Path, line: &str) -> std::io::Result<u32> {
         let program = wide(program);
         let mut line = wide(line);
         let mut size = 0usize;
-        // SAFETY: a null list only asks for the size of one with one attribute.
+        // SAFETY: a null list only asks for the size of a list of one attribute.
         unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
         // u64s: the list is aligned for pointers.
         let mut list = vec![0u64; size.div_ceil(8)];
@@ -194,15 +232,9 @@ mod os {
             return Err(std::io::Error::last_os_error());
         }
         let policy: u32 = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
-        let mut info = STARTUPINFOEXW::default();
-        info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        info.lpAttributeList = attributes;
-        let mut process = PROCESS_INFORMATION::default();
-        // SAFETY: `policy` outlives the list's use (CreateProcessW, below); the list was
-        // initialized above and is deleted once; the command line is NUL-terminated and
-        // writable, as CreateProcessW wants it; the handles it gives are closed once.
-        let code = unsafe {
-            let started = UpdateProcThreadAttribute(
+        // SAFETY: the list was initialized above; `policy` lives until it is deleted, below.
+        let set = unsafe {
+            UpdateProcThreadAttribute(
                 attributes,
                 0,
                 PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY as usize,
@@ -210,8 +242,17 @@ mod os {
                 size_of::<u32>(),
                 std::ptr::null_mut(),
                 std::ptr::null(),
-            ) != 0
-                && CreateProcessW(
+            )
+        } != 0;
+        let mut info = STARTUPINFOEXW::default();
+        info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        info.lpAttributeList = attributes;
+        let mut process = PROCESS_INFORMATION::default();
+        // SAFETY: a NUL-terminated program, and a command line that is NUL-terminated and
+        // writable, as CreateProcessW wants it; `info` holds the list initialized above.
+        let started = set
+            && unsafe {
+                CreateProcessW(
                     program.as_ptr(),
                     line.as_mut_ptr(),
                     std::ptr::null(),
@@ -222,36 +263,33 @@ mod os {
                     std::ptr::null(),
                     &info.StartupInfo,
                     &mut process,
-                ) != 0;
-            let error = std::io::Error::last_os_error();
-            DeleteProcThreadAttributeList(attributes);
-            if !started {
-                return Err(error);
-            }
-            let mut code = 1u32;
+                )
+            } != 0;
+        let error = std::io::Error::last_os_error();
+        // SAFETY: initialized above, deleted once, not used after.
+        unsafe { DeleteProcThreadAttributeList(attributes) };
+        if !started {
+            return Err(error);
+        }
+        let mut code = 1u32;
+        // SAFETY: the handles CreateProcessW gave, each closed once, after its last use.
+        let ended = unsafe {
             let ended = WaitForSingleObject(process.hProcess, 30_000) == WAIT_OBJECT_0
                 && GetExitCodeProcess(process.hProcess, &mut code) != 0;
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
-            if !ended {
-                return Err(std::io::Error::other("reg import didn't end within 30 s"));
-            }
-            code
+            ended
         };
+        if !ended {
+            return Err(std::io::Error::other("reg import didn't end within 30 s"));
+        }
         Ok(code)
     }
 
-    /// Tells Explorer that shell folders changed, so new windows show the pane as it is now.
-    pub fn announce() {
-        // SAFETY: no items, as SHCNE_ASSOCCHANGED wants.
-        unsafe {
-            SHChangeNotify(
-                SHCNE_ASSOCCHANGED as i32,
-                SHCNF_IDLIST,
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        };
+    /// Windows' `System32` folder.
+    fn system32() -> PathBuf {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        Path::new(&root).join("System32")
     }
 }
 
