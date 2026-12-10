@@ -74,23 +74,34 @@ fn icon_file(paths: &Paths, kind: &str, bytes: &[u8], ext: &str) -> std::io::Res
     Ok(path)
 }
 
-/// Whether `folder` is set up as the main folder synced with `identity` (`None`: with any).
-fn is_main(paths: &Paths, folder: &Path, identity: Option<&Identity>) -> bool {
+/// Whether `folder` is set up as the main folder synced with `identity`.
+fn is_main(paths: &Paths, folder: &Path, identity: &Identity) -> bool {
     crate::Config::load(&paths.config_file())
         .ok()
         .flatten()
         .is_some_and(|c| {
-            c.roots.iter().any(|r| {
-                r.folder == folder && identity.is_none_or(|i| r.identity == *i) && r.is_main()
-            })
+            c.roots
+                .iter()
+                .any(|r| r.folder == folder && r.identity == *identity && r.is_main())
         })
+}
+
+/// Whether `folder` is known to be no one's main folder any more: the config read, and the
+/// folder not in it as one (a config that can't be read for a moment says nothing).
+#[cfg(windows)]
+fn unlinked(paths: &Paths, folder: &Path) -> bool {
+    match crate::Config::load(&paths.config_file()) {
+        Ok(None) => true,
+        Ok(Some(c)) => !c.roots.iter().any(|r| r.folder == folder && r.is_main()),
+        Err(_) => false,
+    }
 }
 
 /// Gives `folder` (synced with `identity`) its icon and shortcut, unless it already has them.
 pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<'_>) {
     // Not for a folder no longer set up (a late call that lost the race with Log out), nor
     // for one that isn't the main folder (a role folder or the Desktop is the user's own).
-    if !is_main(paths, folder, Some(identity)) {
+    if !is_main(paths, folder, identity) {
         return;
     }
     let done = note(paths, folder);
@@ -102,7 +113,7 @@ pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<
         os::nav_entry(paths, folder, icons, first);
         // Unlinked meanwhile (Log out while reg.exe wrote the entry): what unlinking took off
         // found none of it yet. Any identity's: the entry is the folder's.
-        if !is_main(paths, folder, None) {
+        if unlinked(paths, folder) {
             undecorate(paths, folder);
             return;
         }
@@ -142,7 +153,7 @@ pub fn decorate_shares(
 ) {
     let folder = main.join(name);
     let shares = hbsync_local::shares::is_folder(main, &folder).unwrap_or(false);
-    if !shares || !is_main(paths, main, Some(identity)) {
+    if !shares || !is_main(paths, main, identity) {
         return;
     }
     let done = note(paths, &folder);
@@ -563,11 +574,16 @@ mod os {
         }
     }
 
+    /// Takes the folder's entry out of the pane, and tries to retire the old sync roots too,
+    /// without the note: this may be `hbsync unlink`, outside the tray's package, which
+    /// may not see the roots the tray registered and must not mark them retired.
     pub(super) fn unregister(paths: &Paths, folder: &Path) {
         if let Err(e) = nav_pane::remove(&entry(folder), &paths.state) {
             tracing::info!("the folder in Explorer's navigation pane: {e}");
         }
-        retire_sync_roots(paths);
+        if let Err(e) = crate::sync_root::retire() {
+            tracing::info!("the folder's sync root: {e}");
+        }
     }
 
     /// The file in a folder that carries its icon (built-in junk: never synced).

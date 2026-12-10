@@ -65,9 +65,10 @@ pub fn adding(class_id: &str, name: &str, folder: &str, icon: &str, shell32: &st
         )
     };
     format!(
+        // The pane's key last: ensure() takes the entry for there once it is.
         "Windows Registry Editor Version 5.00\r\n\r\n{}{}\
-         [{NAMESPACE}\\{class_id}]\r\n@={name}\r\n\r\n\
-         [{HIDE_ON_DESKTOP}]\r\n\"{class_id}\"=dword:00000001\r\n",
+         [{HIDE_ON_DESKTOP}]\r\n\"{class_id}\"=dword:00000001\r\n\r\n\
+         [{NAMESPACE}\\{class_id}]\r\n@={name}\r\n",
         class(CLASSES),
         class(CLASSES_32)
     )
@@ -121,8 +122,8 @@ mod os {
         );
         let class = format!(r"{CLASSES}\{class_id}");
         let same = |a: Option<String>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
-        // The pane's key too: it is written after the class, and an import that stopped
-        // between them left a class that shows nowhere.
+        // The pane's key too: it is written last, and an import that stopped before it left
+        // a class that shows nowhere.
         let there = same(
             value(
                 &format!(r"{class}\Instance\InitPropertyBag"),
@@ -312,6 +313,59 @@ mod os {
     fn system32() -> PathBuf {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         Path::new(&root).join("System32")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The whole round on this user's registry, through reg.exe as the tray does it
+        /// (unpackaged here: the breakaway is asked for all the same), under a class id of
+        /// its own that it takes away again.
+        #[test]
+        fn an_entry_is_written_once_and_taken_away() -> std::io::Result<()> {
+            let dir = tempfile::tempdir()?;
+            let folder = dir.path().join("Homebase 100% & Ann's");
+            std::fs::create_dir_all(&folder)?;
+            let icon = dir.path().join("icon.ico");
+            let id = super::super::class_id(&format!("test {}", std::process::id()));
+            struct Gone<'a>(&'a str, &'a Path);
+            impl Drop for Gone<'_> {
+                fn drop(&mut self) {
+                    let _ = remove(self.0, self.1);
+                }
+            }
+            let _gone = Gone(&id, dir.path());
+            let target = |id: &str| {
+                value(
+                    &format!(r"{CLASSES}\{id}\Instance\InitPropertyBag"),
+                    Some("TargetFolderPath"),
+                )
+            };
+            assert!(
+                ensure(&id, "Homebase test", &folder, &icon, dir.path())?,
+                "written"
+            );
+            assert_eq!(target(&id), Some(folder.display().to_string()));
+            assert!(
+                value(&format!(r"{NAMESPACE}\{id}"), None).is_some(),
+                "in the pane"
+            );
+            assert!(
+                !ensure(&id, "Homebase test", &folder, &icon, dir.path())?,
+                "there"
+            );
+            remove(&id, dir.path())?;
+            assert_eq!(target(&id), None);
+            assert!(value(&format!(r"{NAMESPACE}\{id}"), None).is_none());
+            remove(&id, dir.path())?;
+            let left: Vec<_> = std::fs::read_dir(dir.path())?
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "reg"))
+                .collect();
+            assert!(left.is_empty(), "no .reg file left");
+            Ok(())
+        }
     }
 }
 

@@ -1222,12 +1222,15 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
   identity (its state lost, never unlinked) takes its entry over rather than getting a
   second one. Not a Cloud Files sync root, which versions up to 0.51 registered:
   inside a root Explorer shows a status on every item, and these ordinary files all showed
-  "Sync pending" for good (filesync #573). Our roots (all of this user's) are unregistered
-  once, and that noted in the state folder (`sync-roots-retired`): by the tray once the
-  entry is there (a folder whose entry can't be written keeps its root, and stays in the
-  pane), or at unlinking (the tray's Log out, or `hbsync unlink`). Not again: a version up to
-  0.51 installed afterwards registers its root anew, and it stays after updating back (the
-  note is there); unlinking and setting up again takes it off.
+  "Sync pending" for good (filesync #573). Our roots are unregistered, all of this user's
+  (every folder's and every private instance's), by the tray once its entry is there, and
+  that noted in the state folder (`sync-roots-retired`), so it is done once: a folder whose
+  entry can't be written keeps its root, and its place in the pane (where another
+  instance's was written, that one retires it all the same). Unlinking tries too, without
+  the note: `hbsync unlink` runs outside the tray's package and may not see the roots the
+  tray registered. Not again: a version up to 0.51 installed afterwards registers its root
+  anew, and it stays after updating back (the note is there); unlinking and setting up
+  again takes it off.
   - It is written by `reg.exe import` of a `.reg` file in the state folder (a name of its
     own per import, as a start's and an unlinking's may run at once; removed after),
     run outside the MSIX package: the tray starts `cmd.exe` with the desktop app policy that
@@ -1235,7 +1238,7 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
     under `HKCU` itself, `Software\Classes` too, goes to its private hive, where Explorer
     doesn't look (**[verified]** on Windows 11, #573). Cost: one `cmd.exe` and one
     `reg.exe` when the entry is written or removed; none at a start that finds it as it
-    should be (two registry reads), nor at unlinking where it isn't there (one).
+    should be (three registry reads), nor at unlinking where it isn't there (two).
   - A Quick access pin (older versions made one) comes off once the entry is written.
     Where it can't be written, the folder is pinned to Quick access instead, the first time.
   - Unlinking removes it (a `.reg` file that deletes the class, the entry and the desktop
