@@ -74,15 +74,15 @@ fn icon_file(paths: &Paths, kind: &str, bytes: &[u8], ext: &str) -> std::io::Res
     Ok(path)
 }
 
-/// Whether `folder` is set up as the main folder synced with `identity`.
-fn is_main(paths: &Paths, folder: &Path, identity: &Identity) -> bool {
+/// Whether `folder` is set up as the main folder synced with `identity` (`None`: with any).
+fn is_main(paths: &Paths, folder: &Path, identity: Option<&Identity>) -> bool {
     crate::Config::load(&paths.config_file())
         .ok()
         .flatten()
         .is_some_and(|c| {
-            c.roots
-                .iter()
-                .any(|r| r.folder == folder && r.identity == *identity && r.is_main())
+            c.roots.iter().any(|r| {
+                r.folder == folder && identity.is_none_or(|i| r.identity == *i) && r.is_main()
+            })
         })
 }
 
@@ -90,7 +90,7 @@ fn is_main(paths: &Paths, folder: &Path, identity: &Identity) -> bool {
 pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<'_>) {
     // Not for a folder no longer set up (a late call that lost the race with Log out), nor
     // for one that isn't the main folder (a role folder or the Desktop is the user's own).
-    if !is_main(paths, folder, identity) {
+    if !is_main(paths, folder, Some(identity)) {
         return;
     }
     let done = note(paths, folder);
@@ -100,9 +100,11 @@ pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<
     #[cfg(windows)]
     {
         os::nav_entry(paths, folder, icons, first);
-        // Unlinked meanwhile (Log out while reg.exe wrote it): its removal found none yet.
-        if !is_main(paths, folder, identity) {
-            os::unregister(paths, folder);
+        // Unlinked meanwhile (Log out while reg.exe wrote the entry): what unlinking took off
+        // found none of it yet. Any identity's: the entry is the folder's.
+        if !is_main(paths, folder, None) {
+            undecorate(paths, folder);
+            return;
         }
     }
     // An icon that failed is tried again at the next start (the note keeps no key).
@@ -140,7 +142,7 @@ pub fn decorate_shares(
 ) {
     let folder = main.join(name);
     let shares = hbsync_local::shares::is_folder(main, &folder).unwrap_or(false);
-    if !shares || !is_main(paths, main, identity) {
+    if !shares || !is_main(paths, main, Some(identity)) {
         return;
     }
     let done = note(paths, &folder);

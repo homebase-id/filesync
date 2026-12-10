@@ -103,7 +103,7 @@ mod os {
     use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
     use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
-    use super::{CLASSES, adding, removing};
+    use super::{CLASSES, NAMESPACE, adding, removing};
 
     /// Puts the entry `class_id`, shown as `name` with the icon file `icon`, opening `folder`,
     /// in the pane, unless it is there as that already; the `.reg` text goes through a file
@@ -119,15 +119,18 @@ mod os {
             folder.display().to_string(),
             format!("{},0", icon.display()),
         );
+        let class = format!(r"{CLASSES}\{class_id}");
         let same = |a: Option<String>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
+        // The pane's key too: it is written after the class, and an import that stopped
+        // between them left a class that shows nowhere.
         let there = same(
             value(
-                class_id,
-                r"\Instance\InitPropertyBag",
+                &format!(r"{class}\Instance\InitPropertyBag"),
                 Some("TargetFolderPath"),
             ),
             &folder,
-        ) && same(value(class_id, r"\DefaultIcon", None), &icon);
+        ) && same(value(&format!(r"{class}\DefaultIcon"), None), &icon)
+            && value(&format!(r"{NAMESPACE}\{class_id}"), None).is_some();
         if there {
             return Ok(false);
         }
@@ -143,10 +146,11 @@ mod os {
         Ok(true)
     }
 
-    /// Takes the entry `class_id` out of the pane, where it is there (the `.reg` text through
-    /// the folder `scratch`, as [`ensure`]'s).
+    /// Takes the entry `class_id` out of the pane, where any of it is there (the `.reg` text
+    /// through the folder `scratch`, as [`ensure`]'s).
     pub fn remove(class_id: &str, scratch: &Path) -> std::io::Result<()> {
-        if value(class_id, "", None).is_some() {
+        let class = value(&format!(r"{CLASSES}\{class_id}"), None);
+        if class.is_some() || value(&format!(r"{NAMESPACE}\{class_id}"), None).is_some() {
             import(&removing(class_id), scratch)?;
         }
         Ok(())
@@ -156,14 +160,11 @@ mod os {
         s.as_ref().encode_wide().chain(Some(0)).collect()
     }
 
-    /// A string value of the entry `class_id`, `sub` below its class key, as the registry has
-    /// it (`None` where it hasn't). Read from inside a package too: its private hive holds
-    /// nothing of the entry, which is only ever written outside it.
-    fn value(class_id: &str, sub: &str, name: Option<&str>) -> Option<String> {
-        let key = wide(format!(
-            r"{}\{class_id}{sub}",
-            CLASSES.trim_start_matches(r"HKEY_CURRENT_USER\")
-        ));
+    /// A string value (`None`: the default one) of the key `key` (`HKEY_CURRENT_USER\…`), as
+    /// the registry has it (`None` where it hasn't). Read from inside a package too: its
+    /// private hive holds nothing of the entry, which is only ever written outside it.
+    fn value(key: &str, name: Option<&str>) -> Option<String> {
+        let key = wide(key.trim_start_matches(r"HKEY_CURRENT_USER\"));
         let name = name.map(wide);
         let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
         // The longest path Windows has, and its NUL.
@@ -203,7 +204,10 @@ mod os {
             .chain(text.encode_utf16())
             .flat_map(u16::to_le_bytes)
             .collect();
-        std::fs::write(file, bytes)?;
+        if let Err(e) = std::fs::write(file, bytes) {
+            let _ = std::fs::remove_file(file);
+            return Err(e);
+        }
         let system = system32();
         let cmd = system.join("cmd.exe");
         // `/s`: the outer quotes go, the rest is taken as it is (no path holds a quote).
