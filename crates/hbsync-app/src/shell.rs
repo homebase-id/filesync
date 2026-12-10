@@ -1,5 +1,5 @@
 //! The synced folder in the file manager: the Filesync icon on it, and a place in the sidebar
-//! (Windows: Explorer's navigation pane, `sync_root.rs`; Linux: GTK bookmarks and KDE places;
+//! (Windows: Explorer's navigation pane, `nav_pane`; Linux: GTK bookmarks and KDE places;
 //! Finder's sidebar has no public interface). The shortcut is made once per folder (a note in
 //! the state folder for each), so one the user removed stays removed; the icon again when a version
 //! brings another. Its folder of shares (what other identities share, sync semantics §13) has
@@ -86,6 +86,17 @@ fn is_main(paths: &Paths, folder: &Path, identity: &Identity) -> bool {
         })
 }
 
+/// Whether `folder` is known to be no one's main folder any more: the config read, and the
+/// folder not in it as one (a config that can't be read for a moment says nothing).
+#[cfg(windows)]
+fn unlinked(paths: &Paths, folder: &Path) -> bool {
+    match crate::Config::load(&paths.config_file()) {
+        Ok(None) => true,
+        Ok(Some(c)) => !c.roots.iter().any(|r| r.folder == folder && r.is_main()),
+        Err(_) => false,
+    }
+}
+
 /// Gives `folder` (synced with `identity`) its icon and shortcut, unless it already has them.
 pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<'_>) {
     // Not for a folder no longer set up (a late call that lost the race with Log out), nor
@@ -98,7 +109,15 @@ pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<
     let (first, icon) = to_do(std::fs::read_to_string(&done).ok().as_deref(), &key);
     // Each time, not once: it also reaches folders decorated before there was one.
     #[cfg(windows)]
-    os::sync_root(paths, folder, identity, icons, first);
+    {
+        os::nav_entry(paths, folder, icons, first);
+        // Unlinked meanwhile (Log out while reg.exe wrote the entry): what unlinking took off
+        // found none of it yet. Any identity's: the entry is the folder's.
+        if unlinked(paths, folder) {
+            undecorate(paths, folder);
+            return;
+        }
+    }
     // An icon that failed is tried again at the next start (the note keeps no key).
     let icon_done = !icon || {
         tracing::info!("giving {} its icon", folder.display());
@@ -176,13 +195,11 @@ fn shares_icon_due(note: Option<&str>, key: &str, has_file: bool) -> bool {
     to_do(note, key).1 || !has_file
 }
 
-/// Takes the icon and shortcut off `folder` (synced with `identity`) again (unlinking it), and
-/// the icon off its folder of shares.
-pub fn undecorate(paths: &Paths, folder: &Path, identity: &Identity) {
+/// Takes the icon and shortcut off `folder` again (unlinking it), and the icon off its folder
+/// of shares.
+pub fn undecorate(paths: &Paths, folder: &Path) {
     #[cfg(windows)]
-    os::unregister(folder, identity);
-    #[cfg(not(windows))]
-    let _ = identity;
+    os::unregister(paths, folder);
     for shares in hbsync_local::shares::folders(folder).unwrap_or_default() {
         let shares = folder.join(shares);
         if let Err(e) = os::icon_off(paths, &shares) {
@@ -431,6 +448,7 @@ mod os {
 #[cfg(windows)]
 mod os {
     use super::*;
+    use hbsync_platform::nav_pane;
     use std::os::windows::ffi::OsStrExt;
     use std::process::Command;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -504,20 +522,53 @@ mod os {
         };
     }
 
-    /// Makes the folder a sync root, at the top of Explorer's navigation pane. A folder decorated
-    /// before (`!first`) may be pinned to Quick access, by an older version or as the fallback
-    /// below: it comes off, so it isn't in the pane twice. Where Explorer won't take a root (not
-    /// NTFS, a share, inside another provider's root), the first time pins it there instead.
-    pub(super) fn sync_root(
-        paths: &Paths,
-        folder: &Path,
-        identity: &str,
-        icons: Icons<'_>,
-        first: bool,
-    ) {
-        let registered = icon_file(paths, icons.name, icons.ico, "ico")
-            .and_then(|icon| crate::sync_root::register(folder, identity, &icon));
-        match registered {
+    /// The name in the navigation pane.
+    const NAME: &str = "Homebase";
+
+    /// The entry of `folder` ([`nav_pane::class_id`]): one per folder, whatever identity syncs
+    /// it, so a folder set up again with another (its state lost, never unlinked) takes the
+    /// same entry over, not a second one beside it.
+    fn entry(folder: &Path) -> String {
+        nav_pane::class_id(&folder.display().to_string().to_lowercase())
+    }
+
+    /// Unregisters the sync roots versions up to 0.51 made the folder for the pane, whose
+    /// files all showed "Sync pending" (filesync #573): once, the note in the state folder
+    /// saying it was done. A note for the MSIX's tray and one for the zip's, which share the
+    /// state folder: what one registered, the other may not see.
+    fn retire_sync_roots(paths: &Paths) {
+        let kind = if crate::install::package_family().is_some() {
+            "-msix"
+        } else {
+            ""
+        };
+        let done = paths.state.join(format!("sync-roots-retired{kind}"));
+        if done.exists() {
+            return;
+        }
+        match crate::sync_root::retire() {
+            Ok(()) => {
+                if let Err(e) = std::fs::write(&done, "") {
+                    tracing::info!("{}: {e}", done.display());
+                }
+            }
+            Err(e) => tracing::info!("the folder's sync root: {e}"),
+        }
+    }
+
+    /// Puts the folder at the top of Explorer's navigation pane, unless it is there, and then
+    /// retires the sync roots that put it there before: not before it is there, so a folder
+    /// whose entry can't be written keeps its old root. A folder decorated before (`!first`)
+    /// may be pinned to Quick access, by an older version or as the fallback below: it comes
+    /// off once the entry is written, so it isn't in the pane twice. Where the entry can't be
+    /// written, the first time pins it there instead.
+    pub(super) fn nav_entry(paths: &Paths, folder: &Path, icons: Icons<'_>, first: bool) {
+        let written = icon_file(paths, icons.name, icons.ico, "ico")
+            .and_then(|icon| nav_pane::ensure(&entry(folder), NAME, folder, &icon, &paths.state));
+        if written.is_ok() {
+            retire_sync_roots(paths);
+        }
+        match written {
             Ok(true) if !first => quick_access(folder, false),
             Ok(_) => {}
             Err(e) => {
@@ -529,8 +580,12 @@ mod os {
         }
     }
 
-    pub(super) fn unregister(folder: &Path, identity: &str) {
-        if let Err(e) = crate::sync_root::unregister(folder, identity) {
+    /// Takes the folder's entry out of the pane. Old sync roots are left to the tray
+    /// ([`retire_sync_roots`]): this may be `hbsync unlink`, outside the tray's package, and
+    /// retiring them all would take other folders' places in the pane before theirs are
+    /// written.
+    pub(super) fn unregister(paths: &Paths, folder: &Path) {
+        if let Err(e) = nav_pane::remove(&entry(folder), &paths.state) {
             tracing::info!("the folder in Explorer's navigation pane: {e}");
         }
     }
@@ -586,7 +641,7 @@ mod tests {
 
     const URI: &str = "file:///home/anna/Homebase";
 
-    /// Without it, Windows won't let the packaged tray register the sync root (`sync_root.rs`).
+    /// Without it, Windows won't let the packaged tray retire its old sync roots (`sync_root.rs`).
     #[test]
     fn the_msix_declares_cloud_files() {
         let conf = include_str!("../../../packaging/conveyor.conf");
