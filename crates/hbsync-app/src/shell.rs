@@ -534,9 +534,15 @@ mod os {
 
     /// Unregisters the sync roots versions up to 0.51 made the folder for the pane, whose
     /// files all showed "Sync pending" (filesync #573): once, the note in the state folder
-    /// saying it was done.
+    /// saying it was done. A note for the MSIX's tray and one for the zip's, which share the
+    /// state folder: what one registered, the other may not see.
     fn retire_sync_roots(paths: &Paths) {
-        let done = paths.state.join("sync-roots-retired");
+        let kind = if crate::install::package_family().is_some() {
+            "-msix"
+        } else {
+            ""
+        };
+        let done = paths.state.join(format!("sync-roots-retired{kind}"));
         if done.exists() {
             return;
         }
@@ -574,15 +580,13 @@ mod os {
         }
     }
 
-    /// Takes the folder's entry out of the pane, and tries to retire the old sync roots too,
-    /// without the note: this may be `hbsync unlink`, outside the tray's package, which
-    /// may not see the roots the tray registered and must not mark them retired.
+    /// Takes the folder's entry out of the pane. Old sync roots are left to the tray
+    /// ([`retire_sync_roots`]): this may be `hbsync unlink`, outside the tray's package, and
+    /// retiring them all would take other folders' places in the pane before theirs are
+    /// written.
     pub(super) fn unregister(paths: &Paths, folder: &Path) {
         if let Err(e) = nav_pane::remove(&entry(folder), &paths.state) {
             tracing::info!("the folder in Explorer's navigation pane: {e}");
-        }
-        if let Err(e) = crate::sync_root::retire() {
-            tracing::info!("the folder's sync root: {e}");
         }
     }
 

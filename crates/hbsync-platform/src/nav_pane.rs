@@ -124,15 +124,17 @@ mod os {
         let same = |a: Option<String>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
         // The pane's key too: it is written last, and an import that stopped before it left
         // a class that shows nowhere.
-        let there = same(
-            value(
-                &format!(r"{class}\Instance\InitPropertyBag"),
-                Some("TargetFolderPath"),
-            ),
-            &folder,
-        ) && same(value(&format!(r"{class}\DefaultIcon"), None), &icon)
-            && value(&format!(r"{NAMESPACE}\{class_id}"), None).is_some();
-        if there {
+        let there = || {
+            same(
+                value(
+                    &format!(r"{class}\Instance\InitPropertyBag"),
+                    Some("TargetFolderPath"),
+                ),
+                &folder,
+            ) && same(value(&format!(r"{class}\DefaultIcon"), None), &icon)
+                && value(&format!(r"{NAMESPACE}\{class_id}"), None).is_some()
+        };
+        if there() {
             return Ok(false);
         }
         let shell32 = system32().join("shell32.dll");
@@ -144,6 +146,11 @@ mod os {
             &shell32.display().to_string(),
         );
         import(&text, scratch)?;
+        // An exit code of 0 doesn't prove it (a cmd.exe a policy keeps from running anything
+        // ends with 0 too): read back.
+        if !there() {
+            return Err(std::io::Error::other("reg import wrote no entry"));
+        }
         Ok(true)
     }
 

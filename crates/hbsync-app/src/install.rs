@@ -200,7 +200,7 @@ fn temporary(bundle: &Path) -> bool {
 
 /// The package family this process runs in, if it runs in a package.
 #[cfg(windows)]
-fn package_family() -> Option<String> {
+pub(crate) fn package_family() -> Option<String> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
 
