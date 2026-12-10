@@ -1214,16 +1214,19 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
   in GNOME's Files only. Unlinking takes it off with the main folder's.
 - **Explorer's navigation pane (Windows):** at every start the tray puts "Homebase" at the top
   of the pane, as OneDrive's and Dropbox's are, as a plain shell folder: a class in the user's
-  `Software\Classes\CLSID` (an instance of the shell's folder class, `TargetFolderPath` the
-  folder, the Filesync icon, pinned to the pane and hidden from the desktop) and its entry in
+  `Software\Classes\CLSID`, and in `Wow6432Node\CLSID` for 32-bit programs' dialogs (an
+  instance of the shell's folder class, `TargetFolderPath` the folder, the Filesync icon,
+  pinned to the pane and hidden from the desktop) and its entry in
   `Explorer\Desktop\NameSpace` (`hbsync_platform::nav_pane`). Its class id is a GUID made
-  from the identity and the folder, so each folder of each identity (and each private
-  instance's) has its own. Not a Cloud Files sync root, which versions up to 0.51 registered:
+  from the folder, so each folder has its own, and a folder set up again with another
+  identity (its state lost, never unlinked) takes its entry over rather than getting a
+  second one. Not a Cloud Files sync root, which versions up to 0.51 registered:
   inside a root Explorer shows a status on every item, and these ordinary files all showed
   "Sync pending" for good (filesync #573). The tray unregisters our roots (all of this
   user's) once, at its first start or unlinking, and notes it in the state folder
   (`sync-roots-retired`).
-  - It is written by `reg.exe import` of a `.reg` file in the state folder (removed after),
+  - It is written by `reg.exe import` of a `.reg` file in the state folder (a name of its
+    own per import, as a start's and an unlinking's may run at once; removed after),
     run outside the MSIX package: the tray starts `cmd.exe` with the desktop app policy that
     lets what it starts break away, and `cmd.exe` starts `reg.exe`. What the package writes
     under `HKCU` itself, `Software\Classes` too, goes to its private hive, where Explorer

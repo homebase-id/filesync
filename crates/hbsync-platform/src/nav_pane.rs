@@ -17,6 +17,8 @@ use crate::fnv::fnv1a64;
 /// The shell's own folder class, which the entry is an instance of.
 const FOLDER_CLASS: &str = "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}";
 const CLASSES: &str = r"HKEY_CURRENT_USER\Software\Classes\CLSID";
+/// Where 32-bit programs (their Open and Save dialogs) look for it.
+const CLASSES_32: &str = r"HKEY_CURRENT_USER\Software\Classes\Wow6432Node\CLSID";
 const NAMESPACE: &str =
     r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace";
 const HIDE_ON_DESKTOP: &str = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
@@ -44,12 +46,14 @@ fn quoted(s: &str) -> String {
 /// The `.reg` text that adds the entry `class_id`, shown as `name` with `icon` (`<file>,<index>`),
 /// opening `folder`; `shell32` is the full path of `shell32.dll`.
 pub fn adding(class_id: &str, name: &str, folder: &str, icon: &str, shell32: &str) -> String {
-    let class = format!(r"{CLASSES}\{class_id}");
     let (name, folder, icon, shell32) =
         (quoted(name), quoted(folder), quoted(icon), quoted(shell32));
-    format!(
-        "Windows Registry Editor Version 5.00\r\n\r\n\
-         [{class}]\r\n@={name}\r\n\"System.IsPinnedToNameSpaceTree\"=dword:00000001\r\n\
+    // The class, for 64-bit programs and for 32-bit ones (a 32-bit program's System32 holds
+    // its own shell32).
+    let class = |classes: &str| {
+        let class = format!(r"{classes}\{class_id}");
+        format!(
+            "[{class}]\r\n@={name}\r\n\"System.IsPinnedToNameSpaceTree\"=dword:00000001\r\n\
          \"SortOrderIndex\"=dword:00000042\r\n\r\n\
          [{class}\\DefaultIcon]\r\n@={icon}\r\n\r\n\
          [{class}\\InProcServer32]\r\n@={shell32}\r\n\r\n\
@@ -57,9 +61,15 @@ pub fn adding(class_id: &str, name: &str, folder: &str, icon: &str, shell32: &st
          [{class}\\Instance\\InitPropertyBag]\r\n\"Attributes\"=dword:00000011\r\n\
          \"TargetFolderPath\"={folder}\r\n\r\n\
          [{class}\\ShellFolder]\r\n\"FolderValueFlags\"=dword:00000028\r\n\
-         \"Attributes\"=dword:f080004d\r\n\r\n\
+         \"Attributes\"=dword:f080004d\r\n\r\n"
+        )
+    };
+    format!(
+        "Windows Registry Editor Version 5.00\r\n\r\n{}{}\
          [{NAMESPACE}\\{class_id}]\r\n@={name}\r\n\r\n\
-         [{HIDE_ON_DESKTOP}]\r\n\"{class_id}\"=dword:00000001\r\n"
+         [{HIDE_ON_DESKTOP}]\r\n\"{class_id}\"=dword:00000001\r\n",
+        class(CLASSES),
+        class(CLASSES_32)
     )
 }
 
@@ -68,6 +78,7 @@ pub fn removing(class_id: &str) -> String {
     format!(
         "Windows Registry Editor Version 5.00\r\n\r\n\
          [-{CLASSES}\\{class_id}]\r\n\r\n\
+         [-{CLASSES_32}\\{class_id}]\r\n\r\n\
          [-{NAMESPACE}\\{class_id}]\r\n\r\n\
          [{HIDE_ON_DESKTOP}]\r\n\"{class_id}\"=-\r\n"
     )
@@ -85,9 +96,9 @@ mod os {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     use windows_sys::Win32::System::Threading::{
         CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
-        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
-        PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROCESS_INFORMATION, STARTUPINFOEXW,
-        UpdateProcThreadAttribute, WaitForSingleObject,
+        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
+        InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY,
+        PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
     };
     use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
     use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
@@ -95,8 +106,8 @@ mod os {
     use super::{CLASSES, adding, removing};
 
     /// Puts the entry `class_id`, shown as `name` with the icon file `icon`, opening `folder`,
-    /// in the pane, unless it is there as that already; `scratch` is the file the `.reg` text
-    /// goes through. True when it wrote it.
+    /// in the pane, unless it is there as that already; the `.reg` text goes through a file
+    /// of its own in the folder `scratch`. True when it wrote it.
     pub fn ensure(
         class_id: &str,
         name: &str,
@@ -132,7 +143,8 @@ mod os {
         Ok(true)
     }
 
-    /// Takes the entry `class_id` out of the pane, where it is there.
+    /// Takes the entry `class_id` out of the pane, where it is there (the `.reg` text through
+    /// the folder `scratch`, as [`ensure`]'s).
     pub fn remove(class_id: &str, scratch: &Path) -> std::io::Result<()> {
         if value(class_id, "", None).is_some() {
             import(&removing(class_id), scratch)?;
@@ -176,11 +188,16 @@ mod os {
         String::from_utf16(&buf).ok()
     }
 
-    /// Imports the `.reg` text `text` through the file `file` (written, then removed), with
+    /// Imports the `.reg` text `text` through a file in `scratch` (written, then removed: a
+    /// name of its own, as two imports may run at once, a start's and an unlinking's), with
     /// `reg.exe` run outside the MSIX package: started by a `cmd.exe` started with the
     /// desktop app policy that lets what it starts break away (it stays inside itself). The
     /// same from a program that isn't packaged. Then tells Explorer, so new windows show it.
-    fn import(text: &str, file: &Path) -> std::io::Result<()> {
+    fn import(text: &str, scratch: &Path) -> std::io::Result<()> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = scratch.join(format!("nav-pane-{}-{n}.reg", std::process::id()));
+        let file = file.as_path();
         // A .reg file is UTF-16 with its mark, so any name or path goes through as it is.
         let bytes: Vec<u8> = std::iter::once(0xFEFFu16)
             .chain(text.encode_utf16())
@@ -273,15 +290,16 @@ mod os {
         }
         let mut code = 1u32;
         // SAFETY: the handles CreateProcessW gave, each closed once, after its last use.
+        // (No time limit: the file it reads goes only once it has ended.)
         let ended = unsafe {
-            let ended = WaitForSingleObject(process.hProcess, 30_000) == WAIT_OBJECT_0
+            let ended = WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0
                 && GetExitCodeProcess(process.hProcess, &mut code) != 0;
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
             ended
         };
         if !ended {
-            return Err(std::io::Error::other("reg import didn't end within 30 s"));
+            return Err(std::io::Error::last_os_error());
         }
         Ok(code)
     }
@@ -343,6 +361,7 @@ mod tests {
             format!("{class}\\Instance]\r\n\"CLSID\"=\"{{0E5AAE11-A475-4c5b-AB00-C66DE400274E}}\""),
             "\"TargetFolderPath\"=\"C:\\\\Users\\\\Ann \\\"A\\\" Ø\\\\Homebase\"".into(),
             "\"Attributes\"=dword:f080004d".into(),
+            r"[HKEY_CURRENT_USER\Software\Classes\Wow6432Node\CLSID\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}\Instance\InitPropertyBag]".into(),
             r"Explorer\Desktop\NameSpace\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}]".into(),
             "NewStartPanel]\r\n\"{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}\"=dword:00000001\r\n"
                 .into(),
@@ -352,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_takes_all_three_away() {
+    fn removing_takes_all_of_it_away() {
         let text = removing("{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}");
         assert!(text.contains(
             r"[-HKEY_CURRENT_USER\Software\Classes\CLSID\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}]"
@@ -360,6 +379,9 @@ mod tests {
         assert!(
             text.contains(r"Explorer\Desktop\NameSpace\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}]")
         );
+        assert!(text.contains(
+            r"[-HKEY_CURRENT_USER\Software\Classes\Wow6432Node\CLSID\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}]"
+        ));
         assert!(text.contains("\"{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}\"=-\r\n"));
         assert!(!text.contains("dword"));
     }

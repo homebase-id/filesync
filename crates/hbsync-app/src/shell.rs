@@ -98,7 +98,7 @@ pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<
     let (first, icon) = to_do(std::fs::read_to_string(&done).ok().as_deref(), &key);
     // Each time, not once: it also reaches folders decorated before there was one.
     #[cfg(windows)]
-    os::nav_entry(paths, folder, identity, icons, first);
+    os::nav_entry(paths, folder, icons, first);
     // An icon that failed is tried again at the next start (the note keeps no key).
     let icon_done = !icon || {
         tracing::info!("giving {} its icon", folder.display());
@@ -176,13 +176,11 @@ fn shares_icon_due(note: Option<&str>, key: &str, has_file: bool) -> bool {
     to_do(note, key).1 || !has_file
 }
 
-/// Takes the icon and shortcut off `folder` (synced with `identity`) again (unlinking it), and
-/// the icon off its folder of shares.
-pub fn undecorate(paths: &Paths, folder: &Path, identity: &Identity) {
+/// Takes the icon and shortcut off `folder` again (unlinking it), and the icon off its folder
+/// of shares.
+pub fn undecorate(paths: &Paths, folder: &Path) {
     #[cfg(windows)]
-    os::unregister(paths, folder, identity);
-    #[cfg(not(windows))]
-    let _ = identity;
+    os::unregister(paths, folder);
     for shares in hbsync_local::shares::folders(folder).unwrap_or_default() {
         let shares = folder.join(shares);
         if let Err(e) = os::icon_off(paths, &shares) {
@@ -508,16 +506,11 @@ mod os {
     /// The name in the navigation pane.
     const NAME: &str = "Homebase";
 
-    /// The entry of `folder` synced with `identity` ([`nav_pane::class_id`]): each folder of
-    /// each identity (and each private instance's) has its own.
-    fn entry(folder: &Path, identity: &str) -> String {
-        let folder = folder.display().to_string().to_lowercase();
-        nav_pane::class_id(&format!("{identity}~{folder}"))
-    }
-
-    /// The file a `.reg` text goes through ([`nav_pane::ensure`]).
-    fn reg_file(paths: &Paths) -> PathBuf {
-        paths.state.join("nav-pane.reg")
+    /// The entry of `folder` ([`nav_pane::class_id`]): one per folder, whatever identity syncs
+    /// it, so a folder set up again with another (its state lost, never unlinked) takes the
+    /// same entry over, not a second one beside it.
+    fn entry(folder: &Path) -> String {
+        nav_pane::class_id(&folder.display().to_string().to_lowercase())
     }
 
     /// Unregisters the sync roots versions up to 0.51 made the folder for the pane, whose
@@ -542,23 +535,10 @@ mod os {
     /// decorated before (`!first`) may be pinned to Quick access, by an older version or as
     /// the fallback below: it comes off once the entry is written, so it isn't in the pane
     /// twice. Where the entry can't be written, the first time pins it there instead.
-    pub(super) fn nav_entry(
-        paths: &Paths,
-        folder: &Path,
-        identity: &str,
-        icons: Icons<'_>,
-        first: bool,
-    ) {
+    pub(super) fn nav_entry(paths: &Paths, folder: &Path, icons: Icons<'_>, first: bool) {
         retire_sync_roots(paths);
-        let written = icon_file(paths, icons.name, icons.ico, "ico").and_then(|icon| {
-            nav_pane::ensure(
-                &entry(folder, identity),
-                NAME,
-                folder,
-                &icon,
-                &reg_file(paths),
-            )
-        });
+        let written = icon_file(paths, icons.name, icons.ico, "ico")
+            .and_then(|icon| nav_pane::ensure(&entry(folder), NAME, folder, &icon, &paths.state));
         match written {
             Ok(true) if !first => quick_access(folder, false),
             Ok(_) => {}
@@ -571,8 +551,8 @@ mod os {
         }
     }
 
-    pub(super) fn unregister(paths: &Paths, folder: &Path, identity: &str) {
-        if let Err(e) = nav_pane::remove(&entry(folder, identity), &reg_file(paths)) {
+    pub(super) fn unregister(paths: &Paths, folder: &Path) {
+        if let Err(e) = nav_pane::remove(&entry(folder), &paths.state) {
             tracing::info!("the folder in Explorer's navigation pane: {e}");
         }
         retire_sync_roots(paths);

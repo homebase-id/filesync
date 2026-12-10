@@ -24,14 +24,18 @@ pub(crate) fn retire() -> std::io::Result<()> {
         return Ok(());
     }
     let ours = format!("{PROVIDER}!{}!", user_sid()?);
+    // Each one tried, one that fails holding back none of the others: the first error.
+    let mut failed = Ok(());
     for root in StorageProviderSyncRootManager::GetCurrentSyncRoots().map_err(io)? {
         let id = root.Id().map_err(io)?;
         if id.to_string().starts_with(&ours) {
             tracing::info!("retiring the sync root {id}");
-            StorageProviderSyncRootManager::Unregister(&id).map_err(io)?;
+            if let Err(e) = StorageProviderSyncRootManager::Unregister(&id) {
+                failed = failed.and(Err(io(e)));
+            }
         }
     }
-    Ok(())
+    failed
 }
 
 /// This user's SID, `S-1-5-21-…`.
