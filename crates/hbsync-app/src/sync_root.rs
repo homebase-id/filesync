@@ -27,12 +27,17 @@ pub(crate) fn retire() -> std::io::Result<()> {
     // Each one tried, one that fails holding back none of the others: the first error.
     let mut failed = Ok(());
     for root in StorageProviderSyncRootManager::GetCurrentSyncRoots().map_err(io)? {
-        let id = root.Id().map_err(io)?;
-        if id.to_string().starts_with(&ours) {
-            tracing::info!("retiring the sync root {id}");
-            if let Err(e) = StorageProviderSyncRootManager::Unregister(&id) {
+        let id = match root.Id() {
+            Ok(id) if id.to_string().starts_with(&ours) => id,
+            Ok(_) => continue,
+            Err(e) => {
                 failed = failed.and(Err(io(e)));
+                continue;
             }
+        };
+        tracing::info!("retiring the sync root {id}");
+        if let Err(e) = StorageProviderSyncRootManager::Unregister(&id) {
+            failed = failed.and(Err(io(e)));
         }
     }
     failed

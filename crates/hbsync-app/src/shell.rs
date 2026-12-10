@@ -98,7 +98,13 @@ pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<
     let (first, icon) = to_do(std::fs::read_to_string(&done).ok().as_deref(), &key);
     // Each time, not once: it also reaches folders decorated before there was one.
     #[cfg(windows)]
-    os::nav_entry(paths, folder, icons, first);
+    {
+        os::nav_entry(paths, folder, icons, first);
+        // Unlinked meanwhile (Log out while reg.exe wrote it): its removal found none yet.
+        if !is_main(paths, folder, identity) {
+            os::unregister(paths, folder);
+        }
+    }
     // An icon that failed is tried again at the next start (the note keeps no key).
     let icon_done = !icon || {
         tracing::info!("giving {} its icon", folder.display());
@@ -531,14 +537,18 @@ mod os {
         }
     }
 
-    /// Puts the folder at the top of Explorer's navigation pane, unless it is there. A folder
-    /// decorated before (`!first`) may be pinned to Quick access, by an older version or as
-    /// the fallback below: it comes off once the entry is written, so it isn't in the pane
-    /// twice. Where the entry can't be written, the first time pins it there instead.
+    /// Puts the folder at the top of Explorer's navigation pane, unless it is there, and then
+    /// retires the sync roots that put it there before: not before it is there, so a folder
+    /// whose entry can't be written keeps its old root. A folder decorated before (`!first`)
+    /// may be pinned to Quick access, by an older version or as the fallback below: it comes
+    /// off once the entry is written, so it isn't in the pane twice. Where the entry can't be
+    /// written, the first time pins it there instead.
     pub(super) fn nav_entry(paths: &Paths, folder: &Path, icons: Icons<'_>, first: bool) {
-        retire_sync_roots(paths);
         let written = icon_file(paths, icons.name, icons.ico, "ico")
             .and_then(|icon| nav_pane::ensure(&entry(folder), NAME, folder, &icon, &paths.state));
+        if written.is_ok() {
+            retire_sync_roots(paths);
+        }
         match written {
             Ok(true) if !first => quick_access(folder, false),
             Ok(_) => {}

@@ -1222,9 +1222,10 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
   identity (its state lost, never unlinked) takes its entry over rather than getting a
   second one. Not a Cloud Files sync root, which versions up to 0.51 registered:
   inside a root Explorer shows a status on every item, and these ordinary files all showed
-  "Sync pending" for good (filesync #573). The tray unregisters our roots (all of this
-  user's) once, at its first start or unlinking, and notes it in the state folder
-  (`sync-roots-retired`).
+  "Sync pending" for good (filesync #573). Our roots (all of this user's) are unregistered
+  once, and that noted in the state folder (`sync-roots-retired`): by the tray once the
+  entry is there (a folder whose entry can't be written keeps its root, and stays in the
+  pane), or at unlinking (the tray's Log out, or `hbsync unlink`).
   - It is written by `reg.exe import` of a `.reg` file in the state folder (a name of its
     own per import, as a start's and an unlinking's may run at once; removed after),
     run outside the MSIX package: the tray starts `cmd.exe` with the desktop app policy that

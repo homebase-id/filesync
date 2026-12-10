@@ -23,8 +23,8 @@ const NAMESPACE: &str =
     r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace";
 const HIDE_ON_DESKTOP: &str = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
 
-/// The entry's class id for `key` (what tells entries apart: the account and the folder), in
-/// the form of a GUID (version 4 bits set), the same for the same key on every run.
+/// The entry's class id for `key` (what tells entries apart: the folder, its path lowercased),
+/// in the form of a GUID (version 4 bits set), the same for the same key on every run.
 pub fn class_id(key: &str) -> String {
     let a = fnv1a64(key.as_bytes());
     let b = fnv1a64(format!("nav-pane\0{key}").as_bytes());
@@ -317,13 +317,9 @@ mod tests {
 
     #[test]
     fn a_class_id_is_a_guid_of_its_key() {
-        let id = class_id(r"anna.example~c:\users\anna\homebase");
-        assert_eq!(
-            id,
-            class_id(r"anna.example~c:\users\anna\homebase"),
-            "the same each run"
-        );
-        assert_ne!(id, class_id(r"anna.example~d:\homebase"));
+        let id = class_id(r"c:\users\anna\homebase");
+        assert_eq!(id, class_id(r"c:\users\anna\homebase"), "the same each run");
+        assert_ne!(id, class_id(r"d:\homebase"));
         let parts: Vec<&str> = id.trim_matches(['{', '}']).split('-').collect();
         assert_eq!(
             parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
