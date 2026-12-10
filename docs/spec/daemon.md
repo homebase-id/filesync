@@ -1212,17 +1212,31 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
   to check): GIO is thought to clear nothing while no folder is at the path, so a folder of
   shares renamed by the user leaves its icon for a folder made under the old name later,
   in GNOME's Files only. Unlinking takes it off with the main folder's.
-- **Explorer's navigation pane (Windows):** at every start the tray registers the folder as a
-  Cloud Files sync root named "Homebase" (`HomebaseFilesync!<user SID>!<identity>~<hash of the
-  folder>`), at the top of the pane as OneDrive's and Dropbox's are. Only the registration, no
-  placeholders: the files stay ordinary files.
-  - Already registered, it is left alone; ours that are stale go (the same id at another
-    folder, an earlier identity's at this one).
-  - A Quick access pin (older versions made one) comes off when the root is registered.
-    Where Explorer refuses a root (not NTFS, a share, inside another provider's root), the
-    folder is pinned to Quick access instead.
-  - Unlinking unregisters it, found by its id, also when the folder was moved or deleted.
-    Uninstalling without unlinking leaves the entry (for the MSIX, untested).
+- **Explorer's navigation pane (Windows):** at every start the tray puts "Homebase" at the top
+  of the pane, as OneDrive's and Dropbox's are, as a plain shell folder: a class in the user's
+  `Software\Classes\CLSID` (an instance of the shell's folder class, `TargetFolderPath` the
+  folder, the Filesync icon, pinned to the pane and hidden from the desktop) and its entry in
+  `Explorer\Desktop\NameSpace` (`hbsync_platform::nav_pane`). Its class id is a GUID made
+  from the identity and the folder, so each folder of each identity (and each private
+  instance's) has its own. Not a Cloud Files sync root, which versions up to 0.51 registered:
+  inside a root Explorer shows a status on every item, and these ordinary files all showed
+  "Sync pending" for good (filesync #573). The tray unregisters our roots (all of this
+  user's) at every start and at unlinking.
+  - It is written by `reg.exe import` of a `.reg` file in the state folder (removed after),
+    run outside the MSIX package: the tray starts `cmd.exe` with the desktop app policy that
+    lets what it starts break away, and `cmd.exe` starts `reg.exe`. What the package writes
+    under `HKCU` itself, `Software\Classes` too, goes to its private hive, where Explorer
+    doesn't look (**[verified]** on Windows 11, #573). Cost: one `cmd.exe` and one
+    `reg.exe` when the entry is written; none at a start that finds it as it should be (two
+    registry reads).
+  - A Quick access pin (older versions made one) comes off once the entry is written.
+    Where it can't be written, the folder is pinned to Quick access instead, the first time.
+  - Unlinking removes it (a `.reg` file that deletes the class, the entry and the desktop
+    value). Uninstalling without unlinking leaves it, for the MSIX too (its uninstall runs
+    nothing of ours, and the keys are outside the package): it still opens the folder, which
+    stays too, and names nothing of the package's. A folder moved by hand leaves its old
+    entry, opening nothing, till the folder is unlinked at the old place or the user
+    removes it.
 
 ## Autostart
 

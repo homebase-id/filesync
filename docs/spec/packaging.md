@@ -31,8 +31,8 @@ makes the "site" (packages, update feeds, a download page), signs it and uploads
   `%LOCALAPPDATA%\Homebase Filesync` (the folders are excluded from MSIX's file virtualization,
   so the zip build and the CLI see the same files); it uninstalls cleanly. The tray's app in it
   declares cloud files (`windows.cloudFiles`): without it, Windows won't list or unregister a
-  packaged app's sync roots, which the tray does before it registers one (Explorer's
-  navigation pane).
+  packaged app's sync roots, which the tray does to retire the ones versions up to 0.51
+  registered for Explorer's navigation pane (filesync #573).
 
 **The name shown** (2026-11-03): the product is called Homebase Drive (`SHOWN_NAME`,
 `site.display-name`) where people read it: the tray, its pages and the command line's messages

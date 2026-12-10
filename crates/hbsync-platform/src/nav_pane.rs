@@ -1,0 +1,328 @@
+//! A folder at the top of Explorer's navigation pane (Windows), the way sync programs put theirs
+//! there before Cloud Files: a shell folder in the user's `Software\Classes\CLSID` that opens
+//! the folder, pinned to the pane, and hidden from the desktop. It isn't a sync root, so Explorer
+//! shows no sync status on what is in it: a root's files that a program doesn't mark in sync all
+//! show "Sync pending" (filesync #573).
+//!
+//! It is written by `reg.exe` outside the MSIX package: what a packaged app writes under
+//! `HKCU` lands in the package's private hive, which Explorer never reads, `Software\Classes`
+//! too; a process that breaks away from the package writes the real one (**[verified]** on
+//! Windows 11, #573). An entry written so outlives an uninstall: it points at shell32 and the
+//! folder, nothing of the package's.
+//!
+//! The registry text is made on every OS (tested); writing it is Windows'.
+
+use crate::fnv::fnv1a64;
+
+/// The shell's own folder class, which the entry is an instance of.
+const FOLDER_CLASS: &str = "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}";
+const CLASSES: &str = r"HKEY_CURRENT_USER\Software\Classes\CLSID";
+const NAMESPACE: &str =
+    r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace";
+const HIDE_ON_DESKTOP: &str = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
+
+/// The entry's class id for `key` (what tells entries apart: the account and the folder), in
+/// the form of a GUID (version 4 bits set), the same for the same key on every run.
+pub fn class_id(key: &str) -> String {
+    let a = fnv1a64(key.as_bytes());
+    let b = fnv1a64(format!("nav-pane\0{key}").as_bytes());
+    format!(
+        "{{{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}}}",
+        a >> 32,
+        (a >> 16) & 0xFFFF,
+        a & 0xFFF,
+        0x8000 | ((b >> 48) & 0x3FFF),
+        b & 0xFFFF_FFFF_FFFF
+    )
+}
+
+/// A string as a `.reg` file quotes it.
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', r"\\").replace('"', "\\\""))
+}
+
+/// The `.reg` text that adds the entry `class_id`, shown as `name` with `icon` (`<file>,<index>`),
+/// opening `folder`; `shell32` is the full path of `shell32.dll`.
+pub fn adding(class_id: &str, name: &str, folder: &str, icon: &str, shell32: &str) -> String {
+    let class = format!(r"{CLASSES}\{class_id}");
+    let (name, folder, icon, shell32) =
+        (quoted(name), quoted(folder), quoted(icon), quoted(shell32));
+    format!(
+        "Windows Registry Editor Version 5.00\r\n\r\n\
+         [{class}]\r\n@={name}\r\n\"System.IsPinnedToNameSpaceTree\"=dword:00000001\r\n\
+         \"SortOrderIndex\"=dword:00000042\r\n\r\n\
+         [{class}\\DefaultIcon]\r\n@={icon}\r\n\r\n\
+         [{class}\\InProcServer32]\r\n@={shell32}\r\n\r\n\
+         [{class}\\Instance]\r\n\"CLSID\"=\"{FOLDER_CLASS}\"\r\n\r\n\
+         [{class}\\Instance\\InitPropertyBag]\r\n\"Attributes\"=dword:00000011\r\n\
+         \"TargetFolderPath\"={folder}\r\n\r\n\
+         [{class}\\ShellFolder]\r\n\"FolderValueFlags\"=dword:00000028\r\n\
+         \"Attributes\"=dword:f080004d\r\n\r\n\
+         [{NAMESPACE}\\{class_id}]\r\n@={name}\r\n\r\n\
+         [{HIDE_ON_DESKTOP}]\r\n\"{class_id}\"=dword:00000001\r\n"
+    )
+}
+
+/// The `.reg` text that removes the entry `class_id` (nothing where it isn't there).
+pub fn removing(class_id: &str) -> String {
+    format!(
+        "Windows Registry Editor Version 5.00\r\n\r\n\
+         [-{CLASSES}\\{class_id}]\r\n\r\n\
+         [-{NAMESPACE}\\{class_id}]\r\n\r\n\
+         [{HIDE_ON_DESKTOP}]\r\n\"{class_id}\"=-\r\n"
+    )
+}
+
+#[cfg(windows)]
+pub use os::{announce, import, opens, system32};
+
+#[cfg(windows)]
+mod os {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+        PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROCESS_INFORMATION, STARTUPINFOEXW,
+        UpdateProcThreadAttribute, WaitForSingleObject,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
+    use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+
+    use super::CLASSES;
+
+    fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+        s.as_ref().encode_wide().chain(Some(0)).collect()
+    }
+
+    /// A string value of the entry `class_id`, `sub` below its class key, as the registry has
+    /// it (`None` where it hasn't). Read from inside a package too: its private hive holds
+    /// nothing of the entry, which is only ever written outside it.
+    fn value(class_id: &str, sub: &str, name: Option<&str>) -> Option<String> {
+        let key = wide(format!(
+            r"{}\{class_id}{sub}",
+            CLASSES.trim_start_matches(r"HKEY_CURRENT_USER\")
+        ));
+        let name = name.map(wide);
+        let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+        let mut buf = vec![0u16; 1024];
+        let mut bytes = (buf.len() * 2) as u32;
+        // SAFETY: NUL-terminated key and value names; `buf` holds `bytes` bytes.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name_ptr,
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        buf.truncate((bytes as usize / 2).saturating_sub(1));
+        String::from_utf16(&buf).ok()
+    }
+
+    /// Whether the entry `class_id` is there, opening `folder` with `icon` (as [`super::adding`]
+    /// writes them).
+    pub fn opens(class_id: &str, folder: &str, icon: &str) -> bool {
+        let same = |a: Option<String>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
+        same(
+            value(
+                class_id,
+                r"\Instance\InitPropertyBag",
+                Some("TargetFolderPath"),
+            ),
+            folder,
+        ) && same(value(class_id, r"\DefaultIcon", None), icon)
+    }
+
+    /// Imports the `.reg` text `text` through the file `file` (written, then removed), with
+    /// `reg.exe` run outside the MSIX package: started by a `cmd.exe` that may start what it
+    /// starts outside it. The same from a program that isn't packaged.
+    pub fn import(text: &str, file: &Path) -> std::io::Result<()> {
+        // A .reg file is UTF-16 with its mark, so any name or path goes through as it is.
+        let bytes: Vec<u8> = std::iter::once(0xFEFFu16)
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(file, bytes)?;
+        let system = system32();
+        let cmd = system.join("cmd.exe");
+        // `/s`: the outer quotes go, the rest is taken as it is (no path holds a quote).
+        let line = format!(
+            "\"{}\" /d /s /c \"\"{}\" import \"{}\"\"",
+            cmd.display(),
+            system.join("reg.exe").display(),
+            file.display()
+        );
+        let done = run_letting_children_out(&cmd, &line);
+        let _ = std::fs::remove_file(file);
+        match done? {
+            0 => Ok(()),
+            code => Err(std::io::Error::other(format!(
+                "reg import ended with {code}"
+            ))),
+        }
+    }
+
+    /// Windows' `System32` folder.
+    pub fn system32() -> PathBuf {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        Path::new(&root).join("System32")
+    }
+
+    /// Runs `line` with `program`, no window, and lets the processes it starts run outside
+    /// the MSIX package this one runs in. Its exit code.
+    fn run_letting_children_out(program: &Path, line: &str) -> std::io::Result<u32> {
+        let program = wide(program);
+        let mut line = wide(line);
+        let mut size = 0usize;
+        // SAFETY: a null list only asks for the size of one with one attribute.
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
+        // u64s: the list is aligned for pointers.
+        let mut list = vec![0u64; size.div_ceil(8)];
+        let attributes = list.as_mut_ptr().cast();
+        // SAFETY: `list` holds `size` bytes, aligned.
+        if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let policy: u32 = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE;
+        let mut info = STARTUPINFOEXW::default();
+        info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        info.lpAttributeList = attributes;
+        let mut process = PROCESS_INFORMATION::default();
+        // SAFETY: `policy` outlives the list's use (CreateProcessW, below); the list was
+        // initialized above and is deleted once; the command line is NUL-terminated and
+        // writable, as CreateProcessW wants it; the handles it gives are closed once.
+        let code = unsafe {
+            let started = UpdateProcThreadAttribute(
+                attributes,
+                0,
+                PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY as usize,
+                (&policy as *const u32).cast(),
+                size_of::<u32>(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            ) != 0
+                && CreateProcessW(
+                    program.as_ptr(),
+                    line.as_mut_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &info.StartupInfo,
+                    &mut process,
+                ) != 0;
+            let error = std::io::Error::last_os_error();
+            DeleteProcThreadAttributeList(attributes);
+            if !started {
+                return Err(error);
+            }
+            let mut code = 1u32;
+            let ended = WaitForSingleObject(process.hProcess, 30_000) == WAIT_OBJECT_0
+                && GetExitCodeProcess(process.hProcess, &mut code) != 0;
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            if !ended {
+                return Err(std::io::Error::other("reg import didn't end within 30 s"));
+            }
+            code
+        };
+        Ok(code)
+    }
+
+    /// Tells Explorer that shell folders changed, so new windows show the pane as it is now.
+    pub fn announce() {
+        // SAFETY: no items, as SHCNE_ASSOCCHANGED wants.
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_class_id_is_a_guid_of_its_key() {
+        let id = class_id(r"anna.example~c:\users\anna\homebase");
+        assert_eq!(
+            id,
+            class_id(r"anna.example~c:\users\anna\homebase"),
+            "the same each run"
+        );
+        assert_ne!(id, class_id(r"anna.example~d:\homebase"));
+        let parts: Vec<&str> = id.trim_matches(['{', '}']).split('-').collect();
+        assert_eq!(
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            [8, 4, 4, 4, 12]
+        );
+        assert!(id.starts_with('{') && id.ends_with('}'));
+        assert!(parts.concat().bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(parts[2].starts_with('4'), "version 4");
+        assert!(
+            matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'A' | b'B'),
+            "variant"
+        );
+    }
+
+    /// What the try on Windows wrote (#573), with paths and names quoted as `.reg` files do.
+    #[test]
+    fn the_entry_opens_the_folder_from_the_pane() {
+        let text = adding(
+            "{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}",
+            "Homebase",
+            r#"C:\Users\Ann "A" Ø\Homebase"#,
+            r"C:\Users\Ann\AppData\Local\Homebase Filesync\homebase-0123.ico,0",
+            r"C:\Windows\System32\shell32.dll",
+        );
+        assert!(text.starts_with("Windows Registry Editor Version 5.00\r\n\r\n"));
+        let class =
+            r"[HKEY_CURRENT_USER\Software\Classes\CLSID\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}";
+        for line in [
+            format!(
+                "{class}]\r\n@=\"Homebase\"\r\n\"System.IsPinnedToNameSpaceTree\"=dword:00000001"
+            ),
+            format!(
+                "{class}\\DefaultIcon]\r\n@=\"C:\\\\Users\\\\Ann\\\\AppData\\\\Local\\\\Homebase Filesync\\\\homebase-0123.ico,0\""
+            ),
+            format!("{class}\\Instance]\r\n\"CLSID\"=\"{{0E5AAE11-A475-4c5b-AB00-C66DE400274E}}\""),
+            "\"TargetFolderPath\"=\"C:\\\\Users\\\\Ann \\\"A\\\" Ø\\\\Homebase\"".into(),
+            "\"Attributes\"=dword:f080004d".into(),
+            r"Explorer\Desktop\NameSpace\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}]".into(),
+            "NewStartPanel]\r\n\"{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}\"=dword:00000001\r\n"
+                .into(),
+        ] {
+            assert!(text.contains(&line), "{line}\nnot in\n{text}");
+        }
+    }
+
+    #[test]
+    fn removing_takes_all_three_away() {
+        let text = removing("{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}");
+        assert!(text.contains(
+            r"[-HKEY_CURRENT_USER\Software\Classes\CLSID\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}]"
+        ));
+        assert!(
+            text.contains(r"Explorer\Desktop\NameSpace\{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}]")
+        );
+        assert!(text.contains("\"{1CA3FEA8-33E8-43EC-8C89-1294C5C06717}\"=-\r\n"));
+        assert!(!text.contains("dword"));
+    }
+}

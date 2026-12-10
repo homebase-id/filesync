@@ -12,6 +12,7 @@ pub mod journal;
 pub mod listdir;
 pub mod meta;
 pub mod name;
+pub mod nav_pane;
 pub mod ops;
 mod relpath;
 pub mod tags;
