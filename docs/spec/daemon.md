@@ -1193,7 +1193,8 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
   interface to the sidebar, and it works outside the sandbox only; Windows: below). The shortcut once per
   folder, so one the user removed stays removed (on macOS a note of its own,
   `finder-sidebar-<hash of the folder's path>`, so a folder decorated before it reached macOS
-  gets it too, once); the icon again when a new version brings
+  gets it too, once; it says whether Drive put the folder there, and unlinking takes out only
+  one it put there, not one the user had); the icon again when a new version brings
   another (the note `folder-decorated` holds the folder and a hash of its icon; an icon that
   failed is tried again at the next start). On Windows and Linux the icon is a file in the state
   folder named after its content (`homebase-<hash>.ico`, `.png`), so file managers that cache

@@ -96,7 +96,7 @@ fn is_main(paths: &Paths, folder: &Path, identity: &Identity) -> bool {
 
 /// Whether `folder` is known to be no one's main folder any more: the config read, and the
 /// folder not in it as one (a config that can't be read for a moment says nothing).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn unlinked(paths: &Paths, folder: &Path) -> bool {
     match crate::Config::load(&paths.config_file()) {
         Ok(None) => true,
@@ -449,18 +449,29 @@ mod os {
         note_of(paths, "finder-sidebar", folder)
     }
 
+    /// What the sidebar note holds when this put the folder there (empty: the user had).
+    const OURS: &str = "added";
+
     /// Puts `folder` in Finder's sidebar once, so one the user took out stays out.
     pub(super) fn shortcut(paths: &Paths, folder: &Path, _first: bool) {
         let done = sidebar_note(paths, folder);
         if done.exists() {
             return;
         }
-        if let Err(e) = finder_sidebar::add(folder, NAME) {
-            tracing::info!("putting the folder in Finder's sidebar: {e}");
-            return;
-        }
-        if let Err(e) = std::fs::write(&done, "") {
+        let added = match finder_sidebar::add(folder, NAME) {
+            Ok(added) => added,
+            Err(e) => {
+                tracing::info!("putting the folder in Finder's sidebar: {e}");
+                return;
+            }
+        };
+        if let Err(e) = std::fs::write(&done, if added { OURS } else { "" }) {
             tracing::warn!("{}: {e}", done.display());
+        }
+        // Unlinked meanwhile (Log out while this ran), before the note told it of the entry.
+        if added && unlinked(paths, folder) {
+            let _ = finder_sidebar::remove(folder);
+            let _ = std::fs::remove_file(&done);
         }
     }
 
@@ -469,11 +480,16 @@ mod os {
         set_icon(folder, None)
     }
 
+    /// Takes the icon off, and the folder out of the sidebar if this put it there: one the
+    /// user had there before stays. A note kept where that fails says so to a later unlink.
     pub(super) fn undecorate(paths: &Paths, folder: &Path) -> std::io::Result<()> {
-        let _ = std::fs::remove_file(sidebar_note(paths, folder));
-        let removed = finder_sidebar::remove(folder);
-        icon_off(paths, folder)?;
-        removed
+        let icon = icon_off(paths, folder);
+        let done = sidebar_note(paths, folder);
+        if std::fs::read_to_string(&done).is_ok_and(|note| note == OURS) {
+            finder_sidebar::remove(folder)?;
+        }
+        let _ = std::fs::remove_file(&done);
+        icon
     }
 }
 

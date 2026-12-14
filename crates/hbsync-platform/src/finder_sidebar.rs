@@ -6,7 +6,7 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFAllocatorRef, CFType, CFTypeRef, TCFType, kCFAllocatorDefault};
@@ -81,7 +81,9 @@ impl Favorites {
         }
         // SAFETY: an array of items, ours to release.
         let items: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(snapshot) };
-        let folder = same_form(folder);
+        // The folder as written and as resolved (`/private`, links): no item's path is
+        // resolved on the disk, as one on a mounted volume gone away could stall.
+        let real = std::fs::canonicalize(folder).ok();
         Ok(items
             .iter()
             .filter(|item| {
@@ -98,23 +100,19 @@ impl Favorites {
                     // SAFETY: as above.
                     && unsafe { CFURL::wrap_under_create_rule(url) }
                         .to_path()
-                        .is_some_and(|path| same_form(&path) == folder)
+                        .is_some_and(|path| path == folder || Some(&path) == real.as_ref())
             })
             .map(|item| item.clone())
             .collect())
     }
 }
 
-/// `path` as the sidebar's resolved URLs give it, where it can be resolved (`/private`, links).
-fn same_form(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// Puts `folder` at the end of the sidebar's favourites as `name`, unless it is there.
-pub fn add(folder: &Path, name: &str) -> io::Result<()> {
+/// Puts `folder` at the end of the sidebar's favourites as `name`, unless it is there: whether
+/// it was put there (not if the user had it there already).
+pub fn add(folder: &Path, name: &str) -> io::Result<bool> {
     let favorites = Favorites::open()?;
     if !favorites.items_of(folder)?.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let url = CFURL::from_path(folder, true)
         .ok_or_else(|| io::Error::other("the folder's path isn't a URL"))?;
@@ -137,7 +135,7 @@ pub fn add(folder: &Path, name: &str) -> io::Result<()> {
     }
     // SAFETY: as above.
     drop(unsafe { CFType::wrap_under_create_rule(item) });
-    Ok(())
+    Ok(true)
 }
 
 /// Takes `folder` out of the sidebar, if it is there.
@@ -160,9 +158,13 @@ pub fn remove(folder: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    /// Writes the account's real sidebar (a CI runner's): a folder of its own, taken away again.
+    /// Writes the account's real sidebar, so on CI only (a runner's): a folder of its own, taken
+    /// away again.
     #[test]
     fn a_folder_is_added_once_and_taken_away() -> io::Result<()> {
+        if std::env::var_os("CI").is_none() {
+            return Ok(());
+        }
         let dir = tempfile::tempdir()?;
         let folder = dir.path().join("Homebase sidebar test");
         std::fs::create_dir(&folder)?;
@@ -179,8 +181,8 @@ mod tests {
                 .map(|items| items.len())
         };
         assert_eq!(count()?, 0);
-        add(&folder, "Homebase test")?;
-        add(&folder, "Homebase test")?;
+        assert!(add(&folder, "Homebase test")?);
+        assert!(!add(&folder, "Homebase test")?, "already there");
         assert_eq!(count()?, 1, "added once");
         remove(&folder)?;
         assert_eq!(count()?, 0);
