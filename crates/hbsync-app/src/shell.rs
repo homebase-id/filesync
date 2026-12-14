@@ -1,8 +1,8 @@
 //! The synced folder in the file manager: the Filesync icon on it, and a place in the sidebar
 //! (Windows: Explorer's navigation pane, `nav_pane`; macOS: Finder's favourites,
 //! `finder_sidebar`; Linux: GTK bookmarks and KDE places). The shortcut is made once per folder
-//! (a note in the state folder for each), so one the user removed stays removed; the icon again when a version
-//! brings another. Its folder of shares (what other identities share, sync semantics §13) has
+//! (a note in the state folder for each), so one the user removed stays removed; the icon again
+//! when a version brings another. Its folder of shares (what other identities share, sync semantics §13) has
 //! an icon of its own, and no shortcut: it is in the main folder. Undone when the folder is
 //! unlinked. All best effort: a file manager that doesn't take it is no failure.
 
@@ -28,8 +28,13 @@ pub struct Icons<'a> {
 /// The note that `folder` is decorated, holding the hash of the icon it got (empty when that
 /// failed): `folder-decorated-<hash of the folder's path>`.
 fn note(paths: &Paths, folder: &Path) -> PathBuf {
+    note_of(paths, "folder-decorated", folder)
+}
+
+/// A note of `kind` about `folder` in the state folder: `<kind>-<hash of the folder's path>`.
+fn note_of(paths: &Paths, kind: &str, folder: &Path) -> PathBuf {
     let key = hbsync_platform::fnv::fnv1a64(folder.to_string_lossy().as_bytes());
-    paths.state.join(format!("folder-decorated-{key:016x}"))
+    paths.state.join(format!("{kind}-{key:016x}"))
 }
 
 /// What a folder's note (`None`: none yet) says is still to do with the icon hashed to `key`:
@@ -130,12 +135,8 @@ pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<
         }
         done.is_ok()
     };
-    #[cfg(target_os = "macos")]
-    os::sidebar(paths, folder);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if first {
-        os::shortcut(folder);
-    }
+    #[cfg(not(windows))]
+    os::shortcut(paths, folder, first);
     let key = if icon_done { key.as_str() } else { "" };
     if (first || icon)
         && let Err(e) = std::fs::write(&done, format!("{key}\n"))
@@ -345,7 +346,11 @@ mod os {
         Ok(())
     }
 
-    pub(super) fn shortcut(folder: &Path) {
+    /// Bookmarks `folder` in GTK's and KDE's sidebars when it is `first` decorated.
+    pub(super) fn shortcut(_paths: &Paths, folder: &Path, first: bool) {
+        if !first {
+            return;
+        }
         let uri = file_uri(folder);
         if let Some(config) = xdg_dir("XDG_CONFIG_HOME", ".config") {
             edit(&config.join("gtk-3.0/bookmarks"), true, |t| {
@@ -438,20 +443,19 @@ mod os {
     /// Nothing is kept by a folder's path: its icon is in it, and goes where it goes.
     pub(super) fn forget_icon(_path: &Path) {}
 
-    /// The note that `folder` was put in Finder's sidebar: a note of its own, as folders
-    /// decorated before there was a sidebar entry on macOS get it too, once.
+    /// The note that `folder` was put in Finder's sidebar: a note of its own, not `first`, as
+    /// folders decorated before there was a sidebar entry on macOS get it too, once.
     fn sidebar_note(paths: &Paths, folder: &Path) -> PathBuf {
-        let key = hbsync_platform::fnv::fnv1a64(folder.to_string_lossy().as_bytes());
-        paths.state.join(format!("finder-sidebar-{key:016x}"))
+        note_of(paths, "finder-sidebar", folder)
     }
 
     /// Puts `folder` in Finder's sidebar once, so one the user took out stays out.
-    pub(super) fn sidebar(paths: &Paths, folder: &Path) {
+    pub(super) fn shortcut(paths: &Paths, folder: &Path, _first: bool) {
         let done = sidebar_note(paths, folder);
         if done.exists() {
             return;
         }
-        if let Err(e) = finder_sidebar::add(folder, super::NAME) {
+        if let Err(e) = finder_sidebar::add(folder, NAME) {
             tracing::info!("putting the folder in Finder's sidebar: {e}");
             return;
         }
@@ -469,7 +473,7 @@ mod os {
         let _ = std::fs::remove_file(sidebar_note(paths, folder));
         let removed = finder_sidebar::remove(folder);
         icon_off(paths, folder)?;
-        removed.map(|_| ())
+        removed
     }
 }
 

@@ -14,8 +14,8 @@ use core_foundation::string::{CFString, CFStringRef};
 use core_foundation::url::{CFURL, CFURLRef};
 
 /// `LSSharedFileListRef`, `LSSharedFileListItemRef`: Core Foundation objects.
-type ListRef = *mut c_void;
-type ItemRef = *mut c_void;
+type ListRef = CFTypeRef;
+type ItemRef = CFTypeRef;
 
 const NO_USER_INTERACTION: u32 = 1;
 const DO_NOT_MOUNT_VOLUMES: u32 = 2;
@@ -64,13 +64,11 @@ impl Favorites {
             return Err(io::Error::other("Finder's sidebar list can't be opened"));
         }
         // SAFETY: a list just created, ours to release.
-        Ok(Self(unsafe {
-            CFType::wrap_under_create_rule(list as CFTypeRef)
-        }))
+        Ok(Self(unsafe { CFType::wrap_under_create_rule(list) }))
     }
 
     fn list(&self) -> ListRef {
-        self.0.as_CFTypeRef() as ListRef
+        self.0.as_CFTypeRef()
     }
 
     /// The items whose folder is `folder` (none, or more than one if added twice by hand).
@@ -91,7 +89,7 @@ impl Favorites {
                 // volumes, not asking the user: an item on an absent disk resolves to nothing.
                 let url = unsafe {
                     LSSharedFileListItemCopyResolvedURL(
-                        item.as_CFTypeRef() as ItemRef,
+                        item.as_CFTypeRef(),
                         NO_USER_INTERACTION | DO_NOT_MOUNT_VOLUMES,
                         std::ptr::null_mut(),
                     )
@@ -110,11 +108,6 @@ impl Favorites {
 /// `path` as the sidebar's resolved URLs give it, where it can be resolved (`/private`, links).
 fn same_form(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// Whether `folder` is in the sidebar.
-pub fn has(folder: &Path) -> io::Result<bool> {
-    Ok(!Favorites::open()?.items_of(folder)?.is_empty())
 }
 
 /// Puts `folder` at the end of the sidebar's favourites as `name`, unless it is there.
@@ -143,25 +136,24 @@ pub fn add(folder: &Path, name: &str) -> io::Result<()> {
         return Err(io::Error::other("Finder's sidebar didn't take the folder"));
     }
     // SAFETY: as above.
-    drop(unsafe { CFType::wrap_under_create_rule(item as CFTypeRef) });
+    drop(unsafe { CFType::wrap_under_create_rule(item) });
     Ok(())
 }
 
-/// Takes `folder` out of the sidebar: whether it was there.
-pub fn remove(folder: &Path) -> io::Result<bool> {
+/// Takes `folder` out of the sidebar, if it is there.
+pub fn remove(folder: &Path) -> io::Result<()> {
     let favorites = Favorites::open()?;
     let items = favorites.items_of(folder)?;
     for item in &items {
         // SAFETY: a live list and one of its items.
-        let status =
-            unsafe { LSSharedFileListItemRemove(favorites.list(), item.as_CFTypeRef() as ItemRef) };
+        let status = unsafe { LSSharedFileListItemRemove(favorites.list(), item.as_CFTypeRef()) };
         if status != 0 {
             return Err(io::Error::other(format!(
                 "Finder's sidebar didn't let the folder go ({status})"
             )));
         }
     }
-    Ok(!items.is_empty())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -181,13 +173,18 @@ mod tests {
             }
         }
         let _gone = Gone(&folder);
-        assert!(!has(&folder)?);
+        let count = || {
+            Favorites::open()?
+                .items_of(&folder)
+                .map(|items| items.len())
+        };
+        assert_eq!(count()?, 0);
         add(&folder, "Homebase test")?;
         add(&folder, "Homebase test")?;
-        assert_eq!(Favorites::open()?.items_of(&folder)?.len(), 1, "added once");
-        assert!(remove(&folder)?);
-        assert!(!has(&folder)?);
-        assert!(!remove(&folder)?);
+        assert_eq!(count()?, 1, "added once");
+        remove(&folder)?;
+        assert_eq!(count()?, 0);
+        remove(&folder)?;
         Ok(())
     }
 }
