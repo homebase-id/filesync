@@ -4,6 +4,8 @@
 //! parameter so they are tested on every OS; code that calls into the OS is `cfg`-gated.
 
 mod errors;
+#[cfg(target_os = "macos")]
+pub mod finder_sidebar;
 pub mod fnv;
 pub mod fskind;
 pub mod host;
