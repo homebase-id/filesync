@@ -1423,7 +1423,9 @@ impl Runner {
                     };
                     schedule.synced(Instant::now(), outcome);
                     if !report.stopped {
-                        let now: HashSet<NodeId> = report.unread.iter().map(|u| u.node).collect();
+                        // Read in vain, or too young to read: a later sync tries each.
+                        let unread = report.unread.iter().map(|u| u.node);
+                        let now: HashSet<NodeId> = unread.chain(report.young.clone()).collect();
                         let unread = match now.is_empty() {
                             true => schedule::Unread::None,
                             false if now.is_subset(&self.unread) => schedule::Unread::Same,

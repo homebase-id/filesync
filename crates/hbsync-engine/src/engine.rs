@@ -126,6 +126,9 @@ pub struct SyncReport {
     /// since the scan that couldn't either): not synced till they can be read, by a later
     /// sync (nothing tells when: whoever runs the syncs tries again).
     pub unread: Vec<Unread>,
+    /// Large files here not hashed yet, written a moment ago, that nothing else waits for:
+    /// not read by this sync (still being written, maybe), for a later one to read.
+    pub young: Vec<NodeId>,
     /// What is in the folder's `.hbsync/aside` that this device can't place (its state DB lost
     /// or replaced since, say), as paths in the folder: left there, for the user to look at and
     /// delete. Each sync's recovery lists them all again.
@@ -157,7 +160,7 @@ impl SyncReport {
     }
 
     /// Adds a later sync's report to this one: counts and lists add up, `held`, `pending`,
-    /// `unread`, `left_aside` and `unfinished` are the later sync's.
+    /// `unread`, `young`, `left_aside` and `unfinished` are the later sync's.
     pub fn absorb(&mut self, later: SyncReport) {
         self.feed += later.feed;
         self.rounds += later.rounds;
@@ -175,6 +178,7 @@ impl SyncReport {
         self.refused.extend(later.refused);
         self.waiting.extend(later.waiting);
         self.unread = later.unread;
+        self.young = later.young;
         self.left_aside = later.left_aside;
         self.unfinished = later.unfinished;
         self.not_before = crate::time::sooner(self.not_before, later.not_before);
@@ -1130,7 +1134,8 @@ impl Engine {
                 // End of a sweep: what it held, and what waits now.
                 ending = false;
                 report.held = self.held.shown(std::mem::take(&mut held));
-                (report.waiting, report.unread) = self.waited.take_told();
+                (report.waiting, report.unread, report.young) = Default::default();
+                self.waited.take_told().add_to(report);
                 swept = true;
                 after = None;
                 self.own_pages.new_sweep();
@@ -1222,9 +1227,7 @@ impl Engine {
         }
         if !swept {
             report.held = self.held.shown(held);
-            let (waiting, unread) = self.waited.take_told();
-            report.waiting.extend(waiting);
-            report.unread.extend(unread);
+            self.waited.take_told().add_to(report);
         }
         if let Some(page) = settled
             && !report.stopped

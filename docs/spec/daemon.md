@@ -26,7 +26,8 @@ Otherwise:
 The daemon's log has a line for every sync, failed ones too (info, about 300 bytes: an idle
 daemon writes one only when something asks for a sync; at most one every 5 min, about 86 kB a
 day, while work stays unfinished): the folder, how long it took, what asked for it (a change here
-or on the drive, a walk of the folder, asked, a wake-up, unfinished work, …), a start-up's
+or on the drive, a walk of the folder, asked, a wake-up, unfinished work, a file to read
+again, …), a start-up's
 catch-up (the folders the journal named, or a full walk and why), what it did (how many files
 it couldn't read, if any; a failure is told on the next line, with its wait), and what the process read and wrote during it and in all (the
 gap between two lines is what happened between syncs). Those are the OS's counters for the whole
@@ -302,7 +303,8 @@ included (service managers restart it then).
   after one that did some, without holding back other syncs; no sooner than the wait of what
   it left, where that has one (a write on its way to another identity's drive, a download's
   second look: sync semantics §8a). A sync that tried to read a file and couldn't (locked,
-  unreadable: sync semantics §6.3) is followed by another on a clock of its own, as nothing
+  unreadable, or a large one left as written a moment ago: sync semantics §6.3) is followed
+  by another on a clock of its own, as nothing
   tells when such a file can be read: 5 s after a file is first among them, then twice as
   long after each such try, up to an hour. A sync for another reason meanwhile reads them
   too, and leaves that clock as it is. After a failure it waits 5 s,

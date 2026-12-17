@@ -97,8 +97,8 @@ fn a_file_something_waits_for_that_cant_be_read_is_marked_so() -> R {
     Ok(())
 }
 
-/// A large file written a moment ago isn't read by the sync: the observer's look reads it
-/// once it is quiet, and a read now would be of a file still being written, at every sync.
+/// A large file written a moment ago isn't read by the sync (a read now would be of a file
+/// still being written, at every sync): it is named as too young, for a later sync to read.
 #[test]
 fn a_large_file_written_a_moment_ago_is_not_read_by_the_sync() -> R {
     let server = server();
@@ -107,7 +107,7 @@ fn a_large_file_written_a_moment_ago_is_not_read_by_the_sync() -> R {
     a.sync()?;
     let size = hbsync_local::Settle::default().from_size as usize;
     a.write("big.bin", vec![7u8; size])?;
-    // Left unhashed by a scan (as the observer leaves one being written), and readable.
+    // Left unhashed by a scan (as the observer leaves one being written, or as one locked).
     let Some(held) = Held::hold(&a.root.join("big.bin"))? else {
         return Ok(());
     };
@@ -115,8 +115,41 @@ fn a_large_file_written_a_moment_ago_is_not_read_by_the_sync() -> R {
     drop(held);
     let report = a.engine.sync(DATE, true)?;
     assert!(report.unread.is_empty(), "it says nothing: {report:?}");
+    assert_eq!(report.young.len(), 1, "a later sync reads it: {report:?}");
     assert_eq!((report.ops_done, report.pending), (0, 1), "{report:?}");
     assert_eq!(a.remote.faults().upload_bytes, 2, "not read, not sent");
+    Ok(())
+}
+
+/// Many unreadable files in one folder are each looked at by themselves: the folder isn't
+/// listed for them, which would read every new file in it that is still to be hashed as it
+/// is sent (once by that scan, once more by its upload).
+#[test]
+fn many_unreadable_files_dont_have_their_folder_read() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    let many = hbsync_local::ENTRIES_PER_FOLDER + 1;
+    for i in 0..many {
+        a.write(&format!("d/f{i}.txt"), "v1")?;
+    }
+    a.sync()?;
+    let mut held = Vec::new();
+    for i in 0..many {
+        a.write(&format!("d/f{i}.txt"), "v2, edited")?;
+        match Held::hold(&a.root.join(format!("d/f{i}.txt")))? {
+            Some(h) => held.push(h),
+            None => return Ok(()),
+        }
+    }
+    // A new file beside them, which this sync can't send yet.
+    a.write("d/new.txt", "fresh")?;
+    a.remote.faults().fail_writes_named = Some("new.txt".into());
+    a.engine.scan_local()?;
+    let report = a.engine.sync(DATE, true)?;
+    assert_eq!(report.unread.len(), many, "{report:?}");
+    let new = hbsync_platform::RelPath::new("d/new.txt")?;
+    let row = a.engine.db().read(|s| s.get_local(&new))?.ok_or("no row")?;
+    assert!(row.hash.is_none() && row.send_hash, "not read: {row:?}");
     Ok(())
 }
 

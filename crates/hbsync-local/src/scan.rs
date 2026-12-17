@@ -82,7 +82,7 @@ impl Settle {
     /// How long till `meta`, a file modified `now_ns`, has been quiet long enough; `None` if it
     /// has been already, or is too small to wait. A modification time ahead of the clock (set
     /// by an app, or another computer's clock) isn't recent: it would never get old.
-    fn wait(&self, meta: &LocalMeta, now_ns: i64) -> Option<Duration> {
+    pub fn wait(&self, meta: &LocalMeta, now_ns: i64) -> Option<Duration> {
         let age = now_ns.checked_sub(meta.mtime_ns)?;
         let quiet = i64::try_from(self.quiet.as_nanos()).unwrap_or(i64::MAX);
         (meta.size >= self.from_size && (0..quiet).contains(&age))

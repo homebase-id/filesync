@@ -222,9 +222,21 @@ impl Held {
         #[cfg(windows)]
         let held = {
             use std::os::windows::fs::OpenOptionsExt;
-            Held {
-                _open: fs::OpenOptions::new().read(true).share_mode(0).open(path)?,
-            }
+            // Unshared: refused while anything else has it open (a scan hashing it, a virus
+            // scanner), so tried for a moment.
+            let open = || fs::OpenOptions::new().read(true).share_mode(0).open(path);
+            let mut tries = 0;
+            let _open = loop {
+                match open() {
+                    Ok(file) => break file,
+                    Err(_) if tries < 40 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            Held { _open }
         };
         Ok(fs::read(path).is_err().then_some(held))
     }

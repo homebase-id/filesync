@@ -167,6 +167,8 @@ pub(crate) enum Why {
     Resumed,
     /// Work left unfinished, tried again (a sync's, a put back's).
     Retry,
+    /// Files a sync couldn't read, read again ([`Schedule::unread`]).
+    Reread,
 }
 
 impl Why {
@@ -182,6 +184,7 @@ impl Why {
             Why::Online => "back online",
             Why::Resumed => "resumed",
             Why::Retry => "unfinished work",
+            Why::Reread => "a file to read again",
         }
     }
 }
@@ -295,12 +298,17 @@ impl Schedule {
         self.not_before = now;
     }
 
-    /// What asked for the sync beginning now (`now`): unfinished work's retry when nothing else
-    /// did. Kept until a sync ends ([`Schedule::synced`]), so a failed one is asked for again.
+    /// What asked for the sync beginning now (`now`): unfinished work's retry, or the next
+    /// try of files that couldn't be read, when nothing else did. Kept until a sync ends
+    /// ([`Schedule::synced`]), so a failed one is asked for again.
     pub(crate) fn why(&self, now: Instant) -> Whys {
         let mut why = self.why.clone();
-        if why.is_empty() && self.retry_due(now) {
-            why.add(Why::Retry);
+        if why.is_empty() {
+            for (at, retry) in [(self.retry, Why::Retry), (self.reread, Why::Reread)] {
+                if at.is_some_and(|at| now >= at) {
+                    why.add(retry);
+                }
+            }
         }
         why
     }
@@ -614,7 +622,7 @@ mod tests {
         assert_eq!(s.next_wake(t0, false), Some(t0 + s5));
         assert!(!s.due(t0 + s5 - ms(1)));
         assert!(s.due(t0 + s5));
-        assert_eq!(s.why(t0 + s5).to_string(), "unfinished work");
+        assert_eq!(s.why(t0 + s5).to_string(), "a file to read again");
         // A dozen changes synced meanwhile, each trying in vain too: the try stays where it is.
         for i in 1..=12 {
             s.want(Why::Local);
