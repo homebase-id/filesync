@@ -1010,7 +1010,11 @@ mod tests {
             let (mut socket, _) = listener.accept()?;
             let mut request = [0u8; 1024];
             let _ = socket.read(&mut request)?;
-            socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\n0123456789")?;
+            // A body declared long: an HTTP filter on the way (a virus scanner's, on loopback
+            // too) may hold one of 64 KiB or less back until it is whole, and the ten bytes
+            // with it (#599: measured, ESET on Windows; from 128 KiB it streams).
+            let head = b"HTTP/1.1 200 OK\r\ncontent-length: 131072\r\n\r\n0123456789";
+            socket.write_all(head)?;
             socket.flush()?;
             // Alive, but sends nothing more.
             std::thread::sleep(Duration::from_millis(1500));
