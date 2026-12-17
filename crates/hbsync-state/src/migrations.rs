@@ -499,7 +499,9 @@ const MIGRATIONS: &[&str] = &[
     // base (25 MB), 2 MB of log and 0.2 to 0.8 s per 100,000 base rows.
     // The removed folders in an index of their own: what a folder's removal took along is
     // asked of them at each sync with work, and Recently deleted holds a large delete's rows
-    // for weeks. An entry per removed folder, none per file.
+    // for weeks. An entry per removed folder, none per file: a page (5 kB) more in the log
+    // for a folder's removal committed alone, 2 kB each at 100 a commit. Made once from a
+    // read of Recently deleted (16 MB at 100,000 rows).
     "DROP INDEX base_parent;
     CREATE INDEX base_parent ON base(parent, name_key, folder, kind);
     CREATE INDEX removed_folders ON removed(node, removed_at) WHERE kind = 1;",
@@ -875,8 +877,8 @@ mod tests {
         Ok(out)
     }
 
-    /// A new DB and one of 0.7.1 or 0.9.1 brought up to date have the same schema: [`SCHEMA`]
-    /// is what the migrations from them made.
+    /// A new DB and one of 0.7.1, 0.9.1 or 0.51.2 (version 29) brought up to date have the same
+    /// schema: [`SCHEMA`] is what the migrations from them made.
     #[test]
     fn the_schema_is_what_an_upgrade_makes() -> Result<()> {
         let mut new = Connection::open_in_memory()?;
