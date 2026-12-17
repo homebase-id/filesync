@@ -887,8 +887,14 @@ included (service managers restart it then).
   `hbsync resume`, what the identity refused isn't asked again); the accounts and folders hold
   it without a timer of their own.
 - **Recently synced:** each upload, download, move and delete, with its path, size and time;
-  more than 10 of one kind in one folder in one sync become one entry for the folder. The
-  newest 500 are kept in the folder's state DB (table `synced`), so the list survives a restart.
+  more than 10 of one kind in one folder in one round of a sync (up to 20,000 items) become
+  one entry for the folder. The newest 500 are kept in the folder's state DB (table `synced`),
+  so the list survives a restart. While a round runs, what it has done is on the list each by
+  itself, the round's newest 50, above what the list held before: written every two seconds
+  at most, and not in a round's first two (about 11 kB to the state DB each time, measured;
+  a sync over sooner writes the list once, at its end, as before), and `synced_added` moves
+  with it. At the round's end its entries are put in their place, taken together as above. A
+  round that fails leaves the single ones.
 
 - **Recently deleted:** the account's removed nodes (node schema, "Recently deleted"), kept in
   its state DB (table `removed`), listed newest first with their path and the folder each comes

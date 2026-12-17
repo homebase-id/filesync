@@ -21,7 +21,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hbsync_fileio::FileIoError;
 use hbsync_platform::name::name_key;
@@ -59,6 +59,9 @@ pub struct ExecConfig {
     /// waits: the next request would most likely fail the same way.
     pub retry_pause: Duration,
     pub transfer: TransferConfig,
+    /// How far apart a run puts what it did on the recent list as it goes, at most
+    /// ([`Executor::tell`]).
+    pub told_every: Duration,
     /// Tests only: where the run fails or stops as if it crashed (none without `testkit`).
     pub hooks: Hooks,
 }
@@ -69,6 +72,7 @@ impl Default for ExecConfig {
             attempts: 4,
             retry_pause: Duration::from_millis(500),
             transfer: TransferConfig::default(),
+            told_every: activity::TOLD_EVERY,
             hooks: Hooks::default(),
         }
     }
@@ -93,6 +97,8 @@ pub(crate) struct Executor<'a> {
     progress: Arc<Counters>,
     /// The transfers already in `progress`'s total.
     counted: HashSet<NodeId>,
+    /// When the run last put entries on the recent list, or began ([`Executor::tell`]).
+    told_at: Instant,
     /// The transfer being recorded moved none of its bytes, the other side holding them: an
     /// upload that sent its header alone ([`Executor::prepare_upload`]), a download that set
     /// the executable bit in place ([`Executor::bit_in_place`]). For the operation handled
@@ -241,6 +247,7 @@ impl<'a> Executor<'a> {
             stop: None,
             progress: Arc::default(),
             counted: HashSet::new(),
+            told_at: Instant::now(),
             no_bytes: false,
             parents: HashMap::new(),
             refusals: Refusals::default(),
@@ -442,7 +449,41 @@ impl<'a> Executor<'a> {
             if self.crashed {
                 return Err(StateError::Conflict("crash point reached".into()));
             }
+            self.tell()?;
         }
+        Ok(())
+    }
+
+    /// Puts what the run did since it last told on the recent list, each entry by itself, for
+    /// whoever looks while the run goes on: a round of a first upload takes hours (#589). No
+    /// more often than [`ExecConfig::told_every`], and not before the run is that old: one
+    /// small commit each time, none for a run that is over sooner. The run's newest
+    /// [`activity::LIVE`] are kept; at its end the engine puts the grouped ones in their
+    /// place.
+    fn tell(&mut self) -> Result<(), StateError> {
+        let new = &self.report.synced[self.report.told..];
+        if new.is_empty() || self.told_at.elapsed() < self.cfg.told_every {
+            return Ok(());
+        }
+        let after = self.report.listed_after;
+        // The newest of them, above all the list held before the run.
+        let kept = &new[new.len().saturating_sub(activity::LIVE)..];
+        let after = self.db.write(|s| {
+            let after = match after {
+                Some(after) => after,
+                None => s.synced_mark()?,
+            };
+            s.folder()
+                .add_synced(kept, activity::KEEP + activity::LIVE)?;
+            s.folder().keep_synced_after(after, activity::LIVE)?;
+            Ok(after)
+        })?;
+        self.report.listed_after = Some(after);
+        self.progress
+            .listed
+            .fetch_add(new.len() as u64, Ordering::Relaxed);
+        self.report.told = self.report.synced.len();
+        self.told_at = Instant::now();
         Ok(())
     }
 
@@ -778,12 +819,19 @@ impl<'a> Executor<'a> {
             transfer,
             Some(&progress.bytes_done),
             halt.as_deref(),
+            Some(self.cfg.told_every),
             jobs,
             |ran| {
                 if first_error.is_some() {
                     return false;
                 }
-                if let Err(e) = self.commit_ran(ran, &mut pending) {
+                // With none, when nothing finished for a while: what did before isn't left
+                // untold for as long as a large file takes.
+                let committed = match ran.is_empty() {
+                    true => Ok(()),
+                    false => self.commit_ran(ran, &mut pending),
+                };
+                if let Err(e) = committed.and_then(|()| self.tell()) {
                     first_error = Some(e);
                 }
                 first_error.is_none() && !self.should_stop() && !self.schedule.backing_off()

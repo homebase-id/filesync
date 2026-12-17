@@ -291,7 +291,7 @@ pub fn run_jobs(
     jobs: Vec<Job>,
     mut commit: impl FnMut(Job, JobResult),
 ) {
-    run_jobs_while(remote, cfg, None, None, jobs, |ran| {
+    run_jobs_while(remote, cfg, None, None, None, jobs, |ran| {
         for (job, result) in ran {
             commit(job, result);
         }
@@ -304,7 +304,8 @@ pub fn run_jobs(
 /// started by then are dropped; jobs already running finish and are committed. After the
 /// drive said it is full ([`InRun::HoldUploads`]), the uploads not started are dropped. `commit` is given every job that
 /// finished since the last call, each with its result (removals answered by one request
-/// together, to record in one go). A small download's file may not be durable yet: the
+/// together, to record in one go); with none when nothing finished for `every`, for what the
+/// caller does as time passes (one wake-up each time, while jobs run). A small download's file may not be durable yet: the
 /// caller makes it so before putting it in place (`hbsync_fileio::sync_completed`). The bytes
 /// moved are added to `moved`.
 pub(crate) fn run_jobs_while(
@@ -312,6 +313,7 @@ pub(crate) fn run_jobs_while(
     cfg: TransferConfig,
     moved: Option<&AtomicU64>,
     halt: Option<&AtomicBool>,
+    every: Option<Duration>,
     jobs: Vec<Job>,
     mut commit: impl FnMut(Vec<(Job, JobResult)>) -> bool,
 ) {
@@ -399,7 +401,18 @@ pub(crate) fn run_jobs_while(
         drop(tx);
         // Everything that finished meanwhile, committed together (downloads share one
         // barrier for their bytes).
-        while let Ok(mut ran) = rx.recv() {
+        loop {
+            let mut ran = match every {
+                Some(every) => match rx.recv_timeout(every) {
+                    Ok(ran) => ran,
+                    Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                },
+                None => match rx.recv() {
+                    Ok(ran) => ran,
+                    Err(_) => break,
+                },
+            };
             ran.extend(rx.try_iter().flatten());
             if !commit(ran)
                 && let Ok(mut q) = queue.lock()

@@ -1144,3 +1144,84 @@ fn a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher() -> R {
         },
     )
 }
+
+/// What a sync has done is in the recent list while its round still runs (#589): a round takes
+/// up to 20,000 items, hours of a first upload, and the list said nothing till it ended. Each
+/// file by itself as it finishes; at the round's end the grouped entry in their place, as
+/// before, what was listed earlier kept.
+#[test]
+fn what_is_synced_is_listed_while_the_round_runs() -> R {
+    use hbsync_state::testkit::{Commit, Hook, on_commit};
+    use hbsync_types::activity::SyncedKind::Uploaded;
+
+    let server = server();
+    // One file at a time, 20 kB in about 70 ms: each finishes by itself.
+    let mut a = Client::with_config(&server, "a", |cfg| {
+        cfg.exec.transfer.workers = 1;
+        cfg.exec.transfer.max_bytes_per_sec = Some(300_000);
+        // Told as each finishes (a daemon's run tells every two seconds).
+        cfg.exec.told_every = std::time::Duration::ZERO;
+    })?;
+    a.write("old.txt", "old")?;
+    a.sync()?;
+    // More in one folder than are listed each by itself at the end.
+    for i in 0..12 {
+        a.write(&format!("d/f{i}.bin"), vec![i; 20_000])?;
+    }
+    // After each commit of the sync, through a second connection: the files the DB holds as
+    // synced, and the list.
+    type Seen = Vec<(u64, Vec<(String, u64)>)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let reader: Arc<Mutex<Option<StateDb>>> = Arc::default();
+    let hook = {
+        let (seen, reader) = (Arc::clone(&seen), Arc::clone(&reader));
+        Hook(Arc::new(move |at| {
+            if at != Commit::After {
+                return;
+            }
+            if let Some(db) = reader.lock().expect("reader").as_mut() {
+                let now = db
+                    .read(|s| {
+                        let listed = s.recent_synced(500)?;
+                        assert!(listed.iter().all(|e| e.kind == Uploaded), "{listed:?}");
+                        let listed = listed.into_iter().map(|e| (e.path, e.files)).collect();
+                        Ok((s.base_file_count()?, listed))
+                    })
+                    .expect("a read");
+                seen.lock().expect("seen").push(now);
+            }
+        }))
+    };
+    on_commit(&a.db_path(), Some(hook));
+    a.restart()?;
+    let db = StateDb::open(&a.db_path())?;
+    *reader.lock().map_err(|_| "poisoned")? = Some(db);
+    let report = a.sync();
+    on_commit(&a.db_path(), None);
+    report?;
+    let seen = seen.lock().map_err(|_| "poisoned")?.clone();
+    // Never far behind what is synced (old.txt is in both counts).
+    let behind = seen
+        .iter()
+        .map(|(synced, listed)| synced - listed.iter().map(|(_, files)| files).sum::<u64>())
+        .max();
+    assert!(behind <= Some(3), "{behind:?} files behind: {seen:?}");
+    // As the round ran: single files, above what was listed before.
+    let old = ("old.txt".to_owned(), 1);
+    let during = seen
+        .iter()
+        .map(|(_, listed)| listed)
+        .find(|listed| listed.len() == 7)
+        .ok_or_else(|| format!("never six of them listed: {seen:?}"))?;
+    assert_eq!(during.last(), Some(&old), "{during:?}");
+    assert!(
+        during[..6]
+            .iter()
+            .all(|(path, files)| path.starts_with("d/f") && *files == 1),
+        "{during:?}"
+    );
+    // At its end: the folder's one entry, as before.
+    let end = seen.last().map(|(_, listed)| listed.clone());
+    assert_eq!(end, Some(vec![("d".to_owned(), 12), old]), "{seen:?}");
+    Ok(())
+}

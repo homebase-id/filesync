@@ -1954,6 +1954,46 @@ fn pause_resume_pause_queued_during_a_sync_shows_paused() -> R {
     Ok(())
 }
 
+/// What a sync has done is told while it still runs (#589): the tray reads the list again
+/// when `synced_added` moves, and a first upload's sync runs for hours.
+#[test]
+fn the_recently_synced_list_moves_while_a_sync_runs() -> R {
+    let server = server();
+    let dir = tempfile::tempdir()?;
+    let root = set_up(&dir.path().canonicalize()?.join("sync"))?;
+    // One sync of both: the small one is up at once, the big one takes two seconds.
+    std::fs::write(root.join("small.txt"), "1")?;
+    std::fs::write(root.join("big.bin"), vec![7u8; 600_000])?;
+    let mut cfg = RunnerConfig::new(&root, &db_of(&root), &"test.example".into(), "a");
+    cfg.tweak = Some(|c| {
+        c.exec.transfer.max_bytes_per_sec = Some(300_000);
+        // (A daemon's sync tells every two seconds: as long as this one takes.)
+        c.exec.told_every = Duration::from_millis(100);
+    });
+    let (handle, _thread) = spawn(cfg, &server)?;
+    wait_until("small.txt is up", || on_server(&server, "small.txt"))?;
+    // One look at the status: small.txt told, big.bin still going up.
+    let mut told = false;
+    wait_until("small.txt is told, or big.bin is up", || {
+        let status = handle.status();
+        told = status.synced_added > 0
+            && status
+                .progress
+                .is_some_and(|p| p.bytes_done < p.bytes_total);
+        told || on_server(&server, "big.bin")
+    })?;
+    assert!(told, "nothing told until the sync ended");
+    let folder = SyncRoot::find(&db_of(&root), "test.example", &root)?.folder();
+    let recent = AccountReader::open(&db_of(&root), "test.example")?
+        .ok_or("no DB")?
+        .recent_synced(folder, 10)?;
+    assert_eq!(recent.len(), 1, "{recent:?}");
+    assert_eq!(recent[0].path, "small.txt");
+    wait_until("big.bin is up", || on_server(&server, "big.bin"))?;
+    handle.send(Command::Stop);
+    Ok(())
+}
+
 #[test]
 fn the_recently_synced_list_follows_the_syncs() -> R {
     let server = server();
