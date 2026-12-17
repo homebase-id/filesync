@@ -1149,8 +1149,9 @@ fn a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher() -> R {
 type Listed = (u64, Vec<(String, u64)>);
 
 /// [`Listed`] after each commit of a sync of `a`, read through a second connection. The
-/// sync's `held`-th upload isn't answered before the list has grown: whatever the machine's
-/// pace, the round is still running then.
+/// sync's `held`-th create (a folder's counts) isn't answered before the list has grown:
+/// whatever the machine's pace, the round is still running then. One after the first file's,
+/// or it waits out its twenty seconds.
 fn listed_at_each_commit(a: &mut Client, held: usize) -> common::Res<Vec<Listed>> {
     use hbsync_state::testkit::{Commit, Hook, on_commit};
 

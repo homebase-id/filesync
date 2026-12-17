@@ -474,7 +474,7 @@ impl<'a> Executor<'a> {
         self.told_at = Instant::now();
         let kept = &new[new.len().saturating_sub(activity::LIVE)..];
         let mark = self.listed_after;
-        let wrote = self.db.write(|s| {
+        let wrote = write_list(self.db, &self.cfg.hooks, |s| {
             let mark = mark.map_or_else(|| s.synced_mark(), Ok)?;
             // Room for them among the run's first: the list's own length is kept by taking
             // its oldest off, which were there before the run.
@@ -483,8 +483,8 @@ impl<'a> Executor<'a> {
             s.folder()
                 .add_synced(kept, activity::KEEP + activity::LIVE)?;
             Ok(mark)
-        });
-        let Some(mark) = listed(wrote)? else {
+        })?;
+        let Some(mark) = wrote else {
             return Ok(());
         };
         self.listed_after = Some(mark);
@@ -513,13 +513,13 @@ impl<'a> Executor<'a> {
             return Ok(());
         }
         let mark = self.listed_after;
-        let wrote = self.db.write(|s| {
+        let wrote = write_list(self.db, &self.cfg.hooks, |s| {
             if let Some(mark) = mark {
                 s.folder().keep_synced_after(mark, 0)?;
             }
             s.folder().add_synced(synced, activity::KEEP)
-        });
-        if listed(wrote)?.is_some() {
+        })?;
+        if wrote.is_some() {
             let added = synced.len() as u64;
             self.progress.listed.fetch_add(added, Ordering::Relaxed);
         }
@@ -1225,11 +1225,22 @@ fn in_its_folder(
     })
 }
 
-/// What a write of the recent list gave, the list being for people to look at: a write
-/// that failed is logged and fails no run (`None`), unless it shows the state DB can't be
-/// used at all ([`StateError::unusable`]): that ends the run as any write's does, and the
-/// account sets the file aside.
-fn listed<T>(wrote: Result<T, StateError>) -> Result<Option<T>, StateError> {
+/// A write of the recent list, which is for people to look at: one that fails is logged and
+/// fails no run (`None`), unless it shows the state DB can't be used at all
+/// ([`StateError::unusable`]): that ends the run as any write's does, and the account sets the
+/// file aside.
+fn write_list<T>(
+    db: &mut StateDb,
+    hooks: &Hooks,
+    write: impl FnOnce(&hbsync_state::Store<'_>) -> Result<T, StateError>,
+) -> Result<Option<T>, StateError> {
+    let wrote = if hooks.fails(FailPoint::ListDamaged) {
+        Err(StateError::Damaged("a test's fault".into()))
+    } else if hooks.fails(FailPoint::ListWrite) {
+        Err(StateError::Conflict("a test's fault".into()))
+    } else {
+        db.write(write)
+    };
     match wrote {
         Ok(done) => Ok(Some(done)),
         Err(e) if e.unusable().is_some() => Err(e),

@@ -898,9 +898,11 @@ included (service managers restart it then).
   round that fails leaves the single ones. A write of the list that fails is logged and
   fails no sync, unless it shows the state DB is damaged (then the account sets the file
   aside, as after any write that shows it). The tray asks for the list each time
-  `synced_added` moves, so every two seconds at most while a sync writes it: one request on
-  the daemon's socket and a read of each folder's newest entries (measured as a whole
-  `hbsync recent`, the program's start included: under 16 ms).
+  `synced_added` moves in a status it is sent, so once a second at most (the daemon's pace
+  of telling a watcher while a folder syncs; the two seconds bound a round's own writes as it
+  goes, not the one at its end, nor several folders'): one request on the daemon's socket
+  and a read of each folder's newest entries (measured as a whole `hbsync recent`, the
+  program's start included: under 16 ms).
 
 - **Recently deleted:** the account's removed nodes (node schema, "Recently deleted"), kept in
   its state DB (table `removed`), listed newest first with their path and the folder each comes

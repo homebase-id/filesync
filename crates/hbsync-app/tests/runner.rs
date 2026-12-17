@@ -1967,13 +1967,14 @@ fn the_recently_synced_list_moves_while_a_sync_runs() -> R {
     let server = server();
     let dir = tempfile::tempdir()?;
     let root = set_up(&dir.path().canonicalize()?.join("sync"))?;
-    // One sync of both: the small one is up at once, the big one takes two seconds.
+    // One sync of both: the small one is up at once, the big one takes twenty seconds, far
+    // longer than the test (which doesn't wait for it).
     std::fs::write(root.join("small.txt"), "1")?;
-    std::fs::write(root.join("big.bin"), vec![7u8; 600_000])?;
+    std::fs::write(root.join("big.bin"), vec![7u8; 6_000_000])?;
     let mut cfg = RunnerConfig::new(&root, &db_of(&root), &"test.example".into(), "a");
     cfg.tweak = Some(|c| {
         c.exec.transfer.max_bytes_per_sec = Some(300_000);
-        // (A daemon's sync tells every two seconds: as long as this one takes.)
+        // (A daemon's sync tells every two seconds.)
         c.exec.told_every = Duration::from_millis(100);
     });
     let (handle, _thread) = spawn(cfg, &server)?;
@@ -1993,7 +1994,7 @@ fn the_recently_synced_list_moves_while_a_sync_runs() -> R {
     })?;
     let recent = told.ok_or("nothing told until the sync ended")?;
     assert!(recent.iter().any(|e| e.path == "small.txt"), "{recent:?}");
-    wait_until("big.bin is up", || on_server(&server, "big.bin"))?;
+    assert!(!on_server(&server, "big.bin"), "the sync had ended");
     handle.send(Command::Stop);
     Ok(())
 }

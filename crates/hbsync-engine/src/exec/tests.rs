@@ -6000,13 +6000,68 @@ fn a_read_only_folders_delete_takes_what_its_plan_lists() -> R {
     Ok(())
 }
 
-/// A write of the recent list that fails fails no run, unless it shows the state DB can't be
-/// used: that one ends the run, as on any other write.
+/// Three synced files of `h`, deleted here by three operations: each shows on the recent list.
+fn three_deletes(h: &mut Harness) -> Result<Vec<Op>, Box<dyn std::error::Error>> {
+    let mut ops = Vec::new();
+    for name in ["a", "b", "c"] {
+        let node = NodeId::new();
+        h.local_file(name, node, b"bytes")?;
+        h.synced_as(
+            node,
+            NodeState::file(NodeId::ROOT, name, h.content(b"bytes")),
+        )?;
+        ops.push(Op::LocalDelete {
+            node,
+            subtree: vec![node],
+        });
+    }
+    Ok(ops)
+}
+
+/// A write of the recent list that fails as a run goes (#589) fails no run and loses no entry:
+/// the next write takes what the failed one held.
 #[test]
-fn a_list_write_that_fails_ends_a_run_only_for_a_db_that_cant_be_used() {
-    assert_eq!(listed(Ok(7)).ok(), Some(Some(7)));
-    let busy = StateError::Conflict("busy".into());
-    assert_eq!(listed::<()>(Err(busy)).ok(), Some(None));
-    let damaged = listed::<()>(Err(StateError::Damaged("a page".into())));
-    assert!(damaged.is_err_and(|e| e.unusable().is_some()));
+fn a_list_write_that_fails_as_the_run_goes_is_made_up_for() -> R {
+    let mut h = Harness::new()?;
+    h.cfg.told_every = Duration::ZERO;
+    let ops = three_deletes(&mut h)?;
+    h.cfg.hooks.faults.fail(FailPoint::ListWrite, 1);
+    let report = h.run(ops)?;
+    assert_eq!(report.done, 3, "{report:?}");
+    let listed = h.db.read(|s| s.recent_synced(10))?;
+    let paths: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["c", "b", "a"]);
+    Ok(())
+}
+
+/// One that fails at the run's end leaves the list as it was: the run reports what it did.
+#[test]
+fn a_list_write_that_fails_at_the_runs_end_fails_no_run() -> R {
+    let mut h = Harness::new()?;
+    // Nothing told as it goes: the one write is the end's.
+    h.cfg.told_every = Duration::MAX;
+    let ops = three_deletes(&mut h)?;
+    h.cfg.hooks.faults.fail(FailPoint::ListWrite, 1);
+    let report = h.run(ops)?;
+    assert_eq!((report.done, report.synced.len()), (3, 3), "{report:?}");
+    assert!(h.db.read(|s| s.recent_synced(10))?.is_empty());
+    Ok(())
+}
+
+/// A write of the list that shows the state DB can't be used ends the run, as on any other
+/// write: the account then sets the file aside.
+#[test]
+fn a_list_write_that_finds_the_db_damaged_ends_the_run() -> R {
+    for told_every in [Duration::ZERO, Duration::MAX] {
+        let mut h = Harness::new()?;
+        h.cfg.told_every = told_every;
+        let ops = three_deletes(&mut h)?;
+        h.cfg.hooks.faults.fail(FailPoint::ListDamaged, 1);
+        let ended = h.run(ops);
+        assert!(
+            ended.is_err_and(|e| e.unusable().is_some()),
+            "told every {told_every:?}"
+        );
+    }
+    Ok(())
 }
