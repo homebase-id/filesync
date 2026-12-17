@@ -59,7 +59,8 @@ impl UsnJournal {
             root: root.to_path_buf(),
             volume_serial: meta.file_id.volume,
         };
-        journal.query().map_err(|e| match e {
+        let asked = journal.volume().and_then(|volume| query(&volume));
+        asked.map_err(|e| match e {
             JournalError::Io(e) => e,
             JournalError::Unusable(msg) => io::Error::other(msg),
         })?;
@@ -70,49 +71,56 @@ impl UsnJournal {
     fn volume(&self) -> Result<File, JournalError> {
         crate::meta::open_attributes_with(&self.root, 0).map_err(JournalError::Io)
     }
+}
 
-    fn query(&self) -> Result<USN_JOURNAL_DATA_V0, JournalError> {
-        let volume = self.volume()?;
-        let mut data = USN_JOURNAL_DATA_V0::default();
-        let mut returned = 0u32;
-        // SAFETY: out buffer is a POD struct with its size; no overlapped I/O.
-        let ok = unsafe {
-            DeviceIoControl(
-                volume.as_raw_handle(),
-                FSCTL_QUERY_USN_JOURNAL,
-                std::ptr::null(),
-                0,
-                (&raw mut data).cast(),
-                size_of::<USN_JOURNAL_DATA_V0>() as u32,
-                &mut returned,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(classify(io::Error::last_os_error()));
-        }
-        Ok(data)
+/// The journal of the volume `volume` is a handle on.
+fn query(volume: &File) -> Result<USN_JOURNAL_DATA_V0, JournalError> {
+    let mut data = USN_JOURNAL_DATA_V0::default();
+    let mut returned = 0u32;
+    // SAFETY: out buffer is a POD struct with its size; no overlapped I/O.
+    let ok = unsafe {
+        DeviceIoControl(
+            volume.as_raw_handle(),
+            FSCTL_QUERY_USN_JOURNAL,
+            std::ptr::null(),
+            0,
+            (&raw mut data).cast(),
+            size_of::<USN_JOURNAL_DATA_V0>() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(classify(io::Error::last_os_error()));
     }
+    Ok(data)
 }
 
 impl ChangeJournal for UsnJournal {
     fn now(&mut self) -> Result<String, JournalError> {
-        let data = self.query()?;
+        let data = query(&self.volume()?)?;
         Ok(format!("usn:{:x}:{}", data.UsnJournalID, data.NextUsn))
     }
 
     fn since(&mut self, cursor: &str) -> Result<JournalDelta, JournalError> {
         let (journal_id, mut start) = parse(cursor)?;
-        let data = self.query()?;
+        let volume = self.volume()?;
+        let data = query(&volume)?;
         if data.UsnJournalID != journal_id {
             return Err(JournalError::Unusable("USN journal was recreated".into()));
         }
         if start < data.LowestValidUsn {
             return Err(JournalError::Unusable("USN journal wrapped".into()));
         }
+        // A position the journal hasn't reached: the volume was put back as it was earlier (an
+        // image restored). Nothing after it can be read, and all of it may differ.
+        if start > data.NextUsn {
+            return Err(JournalError::Unusable(
+                "USN journal is behind the stored position".into(),
+            ));
+        }
         // Read up to the end as of now; later records belong to the next catch-up.
         let end = data.NextUsn;
-        let volume = self.volume()?;
         // Each folder once, as the records are read: the read is of the whole volume, which
         // names the same few over and over, and each costs whoever resolves it a lookup.
         let mut seen = HashSet::new();
@@ -191,7 +199,8 @@ fn parse_records(
     while bytes.len() >= 8 {
         let len = u32::from_le_bytes(field(bytes, 0)?) as usize;
         if len < 8 || len > bytes.len() {
-            break;
+            // What the rest of the chunk names would be passed over.
+            return Err(JournalError::Unusable("truncated USN record".into()));
         }
         let record = &bytes[..len];
         let major = u16::from_le_bytes(field(record, 4)?);
@@ -309,6 +318,64 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// A folder above the root is renamed while its journal is there: no handle is kept on
+    /// the root between calls (the folder of shares, above a share's root).
+    #[test]
+    fn a_folder_above_the_root_is_renamed_while_the_journal_is_open() -> R {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("above").join("root");
+        fs::create_dir_all(&root)?;
+        let Some(mut journal) = journal_of(&root)? else {
+            return Ok(());
+        };
+        journal.now()?;
+        fs::rename(dir.path().join("above"), dir.path().join("renamed"))?;
+        Ok(())
+    }
+
+    /// A root that is a link has no journal: its files are on whatever volume it leads to.
+    #[test]
+    fn a_root_that_is_a_junction_has_no_journal() -> R {
+        let dir = tempfile::tempdir()?;
+        let (folder, link) = (dir.path().join("folder"), dir.path().join("link"));
+        fs::create_dir(&folder)?;
+        if journal_of(&folder)?.is_none() {
+            return Ok(());
+        }
+        // (A junction needs no privilege, as a symbolic link does.)
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &folder])
+            .output()?;
+        assert!(made.status.success(), "{made:?}");
+        assert!(UsnJournal::open(&link).is_err());
+        Ok(())
+    }
+
+    /// A position the journal hasn't reached (the volume put back from an image) reads as
+    /// unusable, not as nothing changed.
+    #[test]
+    fn a_position_ahead_of_the_journal_is_unusable() -> R {
+        let dir = tempfile::tempdir()?;
+        let Some(mut journal) = journal_of(dir.path())? else {
+            return Ok(());
+        };
+        let now = journal.now()?;
+        let (id, next) = parse(&now)?;
+        let ahead = format!("usn:{id:x}:{}", next + (1 << 40));
+        let err = journal.since(&ahead).expect_err("ahead of the journal");
+        assert!(matches!(err, JournalError::Unusable(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_record_cut_short_is_unusable() {
+        // A length of 4: less than a record's own header.
+        let bytes = [4u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let read = parse_records(&bytes, 1, &mut HashSet::new(), &mut Vec::new());
+        assert!(matches!(read, Err(JournalError::Unusable(_))));
     }
 
     #[test]
