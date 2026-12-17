@@ -5999,3 +5999,14 @@ fn a_read_only_folders_delete_takes_what_its_plan_lists() -> R {
     assert!(!h.at("d")?.exists());
     Ok(())
 }
+
+/// A write of the recent list that fails fails no run, unless it shows the state DB can't be
+/// used: that one ends the run, as on any other write.
+#[test]
+fn a_list_write_that_fails_ends_a_run_only_for_a_db_that_cant_be_used() {
+    assert_eq!(listed(Ok(7)).ok(), Some(Some(7)));
+    let busy = StateError::Conflict("busy".into());
+    assert_eq!(listed::<()>(Err(busy)).ok(), Some(None));
+    let damaged = listed::<()>(Err(StateError::Damaged("a page".into())));
+    assert!(damaged.is_err_and(|e| e.unusable().is_some()));
+}

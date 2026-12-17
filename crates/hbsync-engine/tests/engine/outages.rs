@@ -63,16 +63,36 @@ fn a_denied_remote_stops_the_sync_and_loses_nothing() -> R {
     Ok(())
 }
 
-/// A remote that asks the engine to stop after a number of creates (a pause or a shutdown
-/// arriving in the middle of a sync).
-struct StopAfterCreates {
+/// A remote that does something after each create, told how many it made: before the create
+/// is answered.
+pub(super) struct AfterCreates {
     inner: FakeRemote,
     creates: AtomicUsize,
-    after: usize,
-    stop: Arc<AtomicBool>,
+    then: Box<dyn Fn(usize) + Send + Sync>,
 }
 
-impl Remote for StopAfterCreates {
+impl AfterCreates {
+    pub(super) fn new(inner: FakeRemote, then: impl Fn(usize) + Send + Sync + 'static) -> Self {
+        AfterCreates {
+            inner,
+            creates: AtomicUsize::new(0),
+            then: Box::new(then),
+        }
+    }
+
+    /// One that asks the engine to stop after `after` creates (a pause or a shutdown arriving
+    /// in the middle of a sync).
+    fn stopping(inner: FakeRemote, after: usize, stop: &Arc<AtomicBool>) -> Self {
+        let stop = Arc::clone(stop);
+        Self::new(inner, move |made| {
+            if made == after {
+                stop.store(true, Ordering::SeqCst);
+            }
+        })
+    }
+}
+
+impl Remote for AfterCreates {
     fn changes(&self, cursor: Option<&str>, limit: usize) -> RemoteResult<ChangesPage> {
         self.inner.changes(cursor, limit)
     }
@@ -95,9 +115,7 @@ impl Remote for StopAfterCreates {
         payload: Option<Upload<'_>>,
     ) -> RemoteResult<hbsync_types::Written> {
         let made = self.inner.create(node, payload);
-        if self.creates.fetch_add(1, Ordering::SeqCst) + 1 == self.after {
-            self.stop.store(true, Ordering::SeqCst);
-        }
+        (self.then)(self.creates.fetch_add(1, Ordering::SeqCst) + 1);
         made
     }
     fn update(
@@ -404,12 +422,7 @@ fn a_stopped_sync_keeps_what_it_did_and_the_next_one_finishes() -> R {
         a.write(&format!("f{i}.txt"), format!("{i}"))?;
     }
     let stop = Arc::new(AtomicBool::new(false));
-    let remote = StopAfterCreates {
-        inner: a.remote.clone(),
-        creates: AtomicUsize::new(0),
-        after: 3,
-        stop: Arc::clone(&stop),
-    };
+    let remote = AfterCreates::stopping(a.remote.clone(), 3, &stop);
     a.restart_with(Box::new(remote), |_| {})?;
     a.engine.set_stop(Arc::clone(&stop));
     a.engine.scan_local()?;
@@ -445,12 +458,7 @@ fn progress_knows_the_whole_plan_up_front() -> R {
         a.write(&format!("d{i}/f.txt"), "0123456789")?;
     }
     let stop = Arc::new(AtomicBool::new(false));
-    let remote = StopAfterCreates {
-        inner: a.remote.clone(),
-        creates: AtomicUsize::new(0),
-        after: 2,
-        stop: Arc::clone(&stop),
-    };
+    let remote = AfterCreates::stopping(a.remote.clone(), 2, &stop);
     a.restart_with(Box::new(remote), |_| {})?;
     a.engine.set_stop(Arc::clone(&stop));
     a.engine.scan_local()?;

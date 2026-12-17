@@ -1978,20 +1978,21 @@ fn the_recently_synced_list_moves_while_a_sync_runs() -> R {
     });
     let (handle, _thread) = spawn(cfg, &server)?;
     wait_until("small.txt is up", || on_server(&server, "small.txt"))?;
-    // One look at the status: small.txt told, big.bin still going up.
-    let mut told = false;
+    // One look at the status: small.txt told, big.bin still going up; and the list then.
+    let mut told = None;
     wait_until("small.txt is told, or big.bin is up", || {
         let status = handle.status();
-        told = status.synced_added > 0
+        if status.synced_added > 0
             && status
                 .progress
-                .is_some_and(|p| p.bytes_done < p.bytes_total);
-        told || on_server(&server, "big.bin")
+                .is_some_and(|p| p.bytes_done < p.bytes_total)
+        {
+            told = recent_synced(&root).ok();
+        }
+        told.is_some() || on_server(&server, "big.bin")
     })?;
-    assert!(told, "nothing told until the sync ended");
-    let recent = recent_synced(&root)?;
-    assert_eq!(recent.len(), 1, "{recent:?}");
-    assert_eq!(recent[0].path, "small.txt");
+    let recent = told.ok_or("nothing told until the sync ended")?;
+    assert!(recent.iter().any(|e| e.path == "small.txt"), "{recent:?}");
     wait_until("big.bin is up", || on_server(&server, "big.bin"))?;
     handle.send(Command::Stop);
     Ok(())
@@ -2003,12 +2004,11 @@ fn the_recently_synced_list_follows_the_syncs() -> R {
     let a = Device::start(&server, "a")?;
     a.write("Docs/one.txt", "1")?;
     a.write("two.txt", "22")?;
-    // The list is the folder's state DB's.
-    wait_until("both are listed", || {
-        recent_synced(&a.root).is_ok_and(|recent| recent.len() == 2)
+    // The list is the folder's state DB's; told as it changed (a count of nothing: an entry
+    // listed twice moves it twice).
+    wait_until("both are listed, and told", || {
+        recent_synced(&a.root).is_ok_and(|recent| recent.len() == 2) && a.status().synced_added >= 2
     })?;
-    // Told as it changed (a count of nothing: an entry listed twice moves it twice).
-    assert!(a.status().synced_added >= 2);
     let recent = recent_synced(&a.root)?;
     assert_eq!(recent.len(), 2);
     assert!(

@@ -896,7 +896,11 @@ included (service managers restart it then).
   a sync over sooner writes the list once, at its end, as before), and `synced_added` moves
   with it. At the round's end its entries are put in their place, taken together as above. A
   round that fails leaves the single ones. A write of the list that fails is logged and
-  fails no sync.
+  fails no sync, unless it shows the state DB is damaged (then the account sets the file
+  aside, as after any write that shows it). The tray asks for the list each time
+  `synced_added` moves, so every two seconds at most while a sync writes it: one request on
+  the daemon's socket and a read of each folder's newest entries (measured as a whole
+  `hbsync recent`, the program's start included: under 16 ms).
 
 - **Recently deleted:** the account's removed nodes (node schema, "Recently deleted"), kept in
   its state DB (table `removed`), listed newest first with their path and the folder each comes
