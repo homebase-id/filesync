@@ -84,15 +84,16 @@ impl Fingerprint {
     }
 }
 
-/// Whether a file's change time, moved alone since a fingerprint was taken, is to be taken for
-/// a change of the file before its bytes are used. Where it tells of a tag set since (macOS,
-/// Linux), which is read first. Not on Windows: nothing synced there moves it alone (no tags,
-/// no executable bit), and a fingerprint taken from a folder's listing may hold another change
-/// time than the file's own to begin with. NTFS keeps a copy of a file's times in each folder
-/// it is in, and a change made under another of its names (a hard link elsewhere) reaches
-/// that copy only when the file is next opened under this one (seen on Windows 10 with
-/// `hb-ntfs-lag.ps1`, filesync #586). Told as a change there, such a file is never hashed
-/// and never sent.
+/// Whether a file's change time that moved alone since a fingerprint was taken counts as a
+/// change of the file where its bytes are about to be used.
+///
+/// It does on macOS and Linux, where it tells of a tag set since, to be read first. Not on
+/// Windows: nothing synced there moves it alone (no tags, no executable bit), and a
+/// fingerprint from a folder's listing may hold another change time than the file's own to
+/// begin with. NTFS keeps a copy of a file's times in each folder it is in, and a change made
+/// under another of its names (a hard link elsewhere) reaches that copy only when the file is
+/// next opened under this one (seen on Windows 10: filesync #586). Counted as a change
+/// there, such a file is never hashed and never sent.
 pub const CHANGE_TIME_TELLS: bool = crate::tags::CAN_TAG;
 
 /// Whether a device on `os` holds the executable bit of a file named `name`; where it doesn't,

@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -252,9 +252,11 @@ pub enum JobResult {
         file: CompletedFile,
         local_hash: ContentHash,
     },
-    /// An upload or a [`Job::Meta`] landed. Of an upload hashed on send, the file's own
-    /// fingerprint once all its bytes were read: the item's row takes it with their hash.
-    Written(Written, Option<Fingerprint>),
+    /// An upload or a [`Job::Meta`] landed. Of an upload, the file's own change time once
+    /// all its bytes were read, for the item's row ([`Sent::ctime_ns`]).
+    ///
+    /// [`Sent::ctime_ns`]: crate::settle::Sent::ctime_ns
+    Written(Written, Option<i64>),
     Failed(JobError),
 }
 
@@ -485,10 +487,7 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
         } => (|| {
             let file = std::fs::File::open(path)?;
             // Changed since the scan saw it (it may have waited in the queue): no use sending
-            // it to be refused. Not for its change time alone where that tells nothing
-            // ([`hbsync_platform::CHANGE_TIME_TELLS`]: the scan's may be its folder's lagging
-            // copy, and told as a change it would never be sent). Bytes that aren't the
-            // hash's are refused by the drive.
+            // it to be refused. (Bytes that aren't the hash's are refused by the drive.)
             if !hbsync_platform::stat(path).is_ok_and(|m| seen.unchanged(&m)) {
                 return Err(JobError::Changed);
             }
@@ -504,17 +503,16 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
             // the looks on the way read it: asked once they are all read. (Its local row
             // takes their hash only if it still shows all of `seen`: `FolderTx::sent_hash`.)
             let moved = AtomicBool::new(false);
-            // The file's own fingerprint as its last byte was read, for its row: where the
-            // change time tells nothing. (Where it does, a tag set meanwhile is to be read:
-            // the row keeps the time of the scan that read its tags.)
-            let read = std::sync::Mutex::new(None);
+            // The file's own change time as its last byte was read, for its row. The scan's
+            // where a change time tells of a tag set meanwhile, which is to be read.
+            let ctime_ns = AtomicI64::new(seen.ctime_ns);
             let unchanged = || {
                 let now = hbsync_platform::stat(path)
                     .ok()
                     .filter(|m| seen.same_bytes(m));
                 moved.fetch_or(now.is_none(), Ordering::Relaxed);
-                if !hbsync_platform::CHANGE_TIME_TELLS {
-                    *crate::lock(&read) = now.map(|m| m.fingerprint());
+                if let (Some(m), false) = (&now, hbsync_platform::CHANGE_TIME_TELLS) {
+                    ctime_ns.store(m.ctime_ns, Ordering::Relaxed);
                 }
                 now.is_some()
             };
@@ -532,7 +530,10 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
                 pace: Some(meter),
             });
             match write(remote, meta, target.as_ref(), *from, upload) {
-                Ok(written) => Ok(JobResult::Written(written, *crate::lock(&read))),
+                Ok(written) => {
+                    let ctime_ns = ctime_ns.load(Ordering::Relaxed);
+                    Ok(JobResult::Written(written, Some(ctime_ns)))
+                }
                 // However the remote took the read that stopped.
                 Err(_) if reader.changed || moved.load(Ordering::Relaxed) => Err(JobError::Changed),
                 // The file, not the drive, failed.

@@ -869,7 +869,7 @@ fn resolve(
     let mut plan = Plan::default();
     let now_ns = system_time_ns(SystemTime::now());
     // The fingerprints of files hashed here whose own change time isn't the listing's: their
-    // rows take the file's own (below), which the next listing shows too.
+    // rows take the file's own (at the end), which the next listing shows too.
     let own: RefCell<HashMap<RelPath, Fingerprint>> = RefCell::default();
     // The hash of what is at `path` now. A large file being written ([`Settle`]) is left
     // unhashed and said so, for a later look, if it `may_wait`: where nothing in this scan
@@ -893,17 +893,12 @@ fn resolve(
             return None;
         }
         let changed = match hash_file(&path.to_native(root), opts.algorithm) {
-            Ok(h) if h.meta.fingerprint() == meta.fingerprint() => {
-                report.hashed += 1;
-                return Some(h.hash);
-            }
-            // The same file with the same bytes, and another change time than the walk told,
-            // where that tells nothing ([`hbsync_platform::CHANGE_TIME_TELLS`]): the walk's
-            // is the folder's copy of it, which can lag the file's own. The file is as it was
-            // read, stable from before the read to after it; taken for changed, it would
-            // never be hashed.
-            Ok(h) if h.meta.kind == meta.kind && meta.fingerprint().unchanged(&h.meta) => {
-                own.borrow_mut().insert(path.clone(), h.meta.fingerprint());
+            // As the walk told it; or with another change time where that is no change
+            // ([`hbsync_platform::CHANGE_TIME_TELLS`]): then its row takes the file's own.
+            Ok(h) if meta.fingerprint().unchanged(&h.meta) => {
+                if h.meta.fingerprint() != meta.fingerprint() {
+                    own.borrow_mut().insert(path.clone(), h.meta.fingerprint());
+                }
                 report.hashed += 1;
                 return Some(h.hash);
             }

@@ -216,15 +216,11 @@ fn edit_and_touch() -> R {
     Ok(())
 }
 
-/// On NTFS a folder's listing keeps a copy of each file's times, and a change made under
-/// another of the file's names (a hard link in another folder) reaches it only when the file
-/// is next opened under this one (filesync #586). A file whose listing lags its own change
-/// time so is hashed all the same, its row taking the file's own fingerprint; the next scan,
-/// whose listing shows that, reads nothing. Taken for changed while it was read, it stayed
-/// unhashed, and was read again at every scan of its folder.
+/// A file whose folder's listing lags its own change time (`hbsync_platform::CHANGE_TIME_TELLS`:
+/// made so here through a hard link in another folder) is hashed all the same, its row taking
+/// the file's own fingerprint; the next scan, whose listing shows that, reads nothing.
 #[cfg(windows)]
 #[test]
-#[allow(clippy::permissions_set_readonly_false)]
 fn a_listing_behind_the_files_own_change_time_doesnt_keep_it_unhashed() -> R {
     let mut f = Fixture::new()?;
     f.write("d/f.txt", b"v1")?;
@@ -238,11 +234,8 @@ fn a_listing_behind_the_files_own_change_time_doesnt_keep_it_unhashed() -> R {
     // New bytes under its own name (the listing follows), then an attribute set and put back
     // under the other: its change time moves, and its folder's listing keeps the older one.
     f.write("d/f.txt", b"v2, longer")?;
-    let mut permissions = fs::metadata(&link)?.permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&link, permissions.clone())?;
-    permissions.set_readonly(false);
-    fs::set_permissions(&link, permissions)?;
+    hbsync_platform::ops::set_read_only(&link, true)?;
+    hbsync_platform::ops::set_read_only(&link, false)?;
     let listed = hbsync_platform::listdir::list_dir(&f.root().join("d"))?;
     let listed = listed.first().ok_or("f.txt is listed")?.meta;
 

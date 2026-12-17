@@ -291,7 +291,7 @@ impl Executor<'_> {
         let Some(row) = row else {
             return Err(Outcome::stale("gone locally"));
         };
-        // (Its bytes are what is sent: by `Fingerprint::unchanged`, as the transfer looks.)
+        // As the transfer looks at it, whose bytes these are.
         let on_disk = hbsync_platform::stat(&self.disk.abs(&row.path));
         if !on_disk.is_ok_and(|m| m.kind == EntryKind::File && row.fingerprint.unchanged(&m)) {
             return Err(rescan(&mut self.report, &row.path));
@@ -565,7 +565,7 @@ impl Executor<'_> {
                     seen,
                     ..
                 },
-                JobResult::Written(written, read),
+                JobResult::Written(written, ctime_ns),
             ) => {
                 // Hashed on send: the hash of the bytes sent, as the write's answer gives it.
                 let Some(sent) = hash.known().or(written.content) else {
@@ -580,7 +580,7 @@ impl Executor<'_> {
                     same_bytes: true,
                     sent: matches!(hash, SendHash::OnSend(_)).then_some(Sent {
                         seen,
-                        read: read.unwrap_or(seen),
+                        ctime_ns: ctime_ns.unwrap_or(seen.ctime_ns),
                         hash: sent,
                     }),
                     ..Settle::node(meta.node)

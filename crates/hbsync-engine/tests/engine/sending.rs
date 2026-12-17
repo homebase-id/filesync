@@ -89,26 +89,20 @@ fn a_new_file_with_a_name_the_drive_has_is_read_first() -> R {
     Ok(())
 }
 
-/// Moves the change time of the file at `path` and nothing else: its read-only attribute set
-/// and taken off again.
-#[cfg(windows)]
-#[allow(clippy::permissions_set_readonly_false)]
+/// Moves the change time of the file at `path` and nothing else that is synced: made
+/// read-only, and writable again.
 fn move_change_time(path: &std::path::Path) -> std::io::Result<()> {
     // Past the clock's step, so the new time isn't the old one.
     std::thread::sleep(std::time::Duration::from_millis(30));
-    let mut permissions = fs::metadata(path)?.permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(path, permissions.clone())?;
-    permissions.set_readonly(false);
-    fs::set_permissions(path, permissions)
+    hbsync_platform::ops::set_read_only(path, true)?;
+    hbsync_platform::ops::set_read_only(path, false)?;
+    Ok(())
 }
 
-/// On Windows a file's change time alone tells nothing (`hbsync_platform::CHANGE_TIME_TELLS`),
-/// and the scan's may be its folder's lagging copy of it (filesync #586). A new file whose
-/// change time is another at its upload than at its scan, its bytes untouched, is sent all
-/// the same: thrown away as "changed since it was hashed", a file whose listing lags would
-/// never go up. Its row takes the file's own change time with the hash of what was sent, so
-/// no scan reads it again.
+/// Where a change time alone is no change (`hbsync_platform::CHANGE_TIME_TELLS`: Windows), a
+/// new file whose change time is another at its upload than at its scan is sent all the
+/// same, and its row takes the file's own change time with the hash of what was sent: no
+/// scan reads it again.
 #[cfg(windows)]
 #[test]
 fn a_change_time_that_moved_since_the_scan_doesnt_stop_the_upload() -> R {
@@ -175,10 +169,7 @@ fn a_change_time_that_tells_of_tags_holds_the_upload_a_round() -> R {
     let mut a = Client::new(&server, "a")?;
     a.write("new.bin", "fresh")?;
     a.engine.scan_local()?;
-    let path = a.root.join("new.bin");
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    // Its mode set as it is: the change time moves, nothing else.
-    fs::set_permissions(&path, fs::metadata(&path)?.permissions())?;
+    move_change_time(&a.root.join("new.bin"))?;
     let report = a.engine.sync("2026-10-08", true)?;
     assert_eq!(report.skipped.len(), 1, "{report:?}");
     assert_eq!(a.remote.faults().uploads, 0);

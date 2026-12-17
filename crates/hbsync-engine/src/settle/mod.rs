@@ -37,9 +37,9 @@ pub(crate) struct Sent {
     /// The fingerprint the item's row had as it was planned: its row takes the hash if it
     /// still shows it.
     pub(crate) seen: Fingerprint,
-    /// The file's own fingerprint once all its bytes were read (the same bytes as `seen`:
-    /// its change time may be another), which the row takes with the hash.
-    pub(crate) read: Fingerprint,
+    /// The file's own change time once all its bytes were read, which the row takes with the
+    /// hash (the scan's may be another: [`hbsync_platform::CHANGE_TIME_TELLS`]).
+    pub(crate) ctime_ns: i64,
     pub(crate) hash: ContentHash,
 }
 
@@ -200,7 +200,7 @@ pub(crate) fn settle_with(
     let node = how.node;
     // First: the local side below reads the item with the hash it sent.
     if let Some(sent) = &how.sent
-        && !s.sent_hash(node, &sent.seen, &sent.read, sent.hash)?
+        && !s.sent_hash(node, &sent.seen, sent.ctime_ns, sent.hash)?
     {
         // Changed since it was sent: read before it is planned again.
         s.mark_dirty(node)?;
