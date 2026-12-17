@@ -234,17 +234,27 @@ mod tests {
     use super::*;
     use std::fs;
 
+    type R = Result<(), Box<dyn std::error::Error>>;
+
+    /// The journal for `root`; none where its file system has none (FAT). Where it has one
+    /// (NTFS, ReFS), not getting it fails the test: these tests took any error for "no
+    /// journal" and passed, on every run that wasn't an administrator's (#604).
+    fn journal_of(root: &Path) -> Result<Option<UsnJournal>, Box<dyn std::error::Error>> {
+        match UsnJournal::open(root) {
+            Ok(journal) => Ok(Some(journal)),
+            Err(e) if crate::fskind::detect(root)?.supports_journal() => {
+                Err(format!("no USN journal on a file system that has one: {e}").into())
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
     #[test]
-    fn records_name_the_changed_folders() -> Result<(), Box<dyn std::error::Error>> {
+    fn records_name_the_changed_folders() -> R {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
-        let mut journal = match UsnJournal::open(root) {
-            Ok(j) => j,
-            // A volume without a journal (FAT, some VMs): nothing to test.
-            Err(e) => {
-                eprintln!("no USN journal: {e}");
-                return Ok(());
-            }
+        let Some(mut journal) = journal_of(root)? else {
+            return Ok(());
         };
         fs::create_dir(root.join("sub"))?;
         let cursor = journal.now()?;
@@ -263,10 +273,38 @@ mod tests {
         Ok(())
     }
 
+    /// A move between two folders names both, however deep below the root the handle is on.
     #[test]
-    fn foreign_journal_id_is_unusable() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_move_names_the_folder_it_left_and_the_one_it_came_to() -> R {
         let dir = tempfile::tempdir()?;
-        let Ok(mut journal) = UsnJournal::open(dir.path()) else {
+        let root = dir.path();
+        let Some(mut journal) = journal_of(root)? else {
+            return Ok(());
+        };
+        fs::create_dir_all(root.join("from").join("deep"))?;
+        fs::create_dir(root.join("to"))?;
+        fs::write(root.join("from").join("deep").join("f.txt"), b"x")?;
+        let cursor = journal.now()?;
+        fs::rename(
+            root.join("from").join("deep").join("f.txt"),
+            root.join("to").join("f.txt"),
+        )?;
+        let delta = journal.since(&cursor)?;
+        for folder in [root.join("from").join("deep"), root.join("to")] {
+            let id = crate::stat(&folder)?.file_id;
+            assert!(
+                delta.touched.contains(&Touched::DirId(id)),
+                "{folder:?}: {:?}",
+                delta.touched
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn foreign_journal_id_is_unusable() -> R {
+        let dir = tempfile::tempdir()?;
+        let Some(mut journal) = journal_of(dir.path())? else {
             return Ok(());
         };
         let err = journal.since("usn:1:0").expect_err("different journal id");
