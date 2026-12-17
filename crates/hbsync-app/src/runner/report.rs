@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use hbsync_engine::exec::Skip;
-use hbsync_engine::{Conflict, Engine, Op, SyncReport};
+use hbsync_engine::{Conflict, Engine, Op, SyncReport, Unread};
 use hbsync_local::{IGNORE_FILE, STATE_DIR, ScanReport, SkipReason, SkippedRule};
 use hbsync_state::StateError;
 use hbsync_types::NodeId;
@@ -24,12 +24,13 @@ const STALLED_FOR: Duration = Duration::from_secs(600);
 /// ...and at least this often within that time.
 const STALLED_SKIPS: u32 = 3;
 
-/// Each conflict, failure and told skip of `report` (`skips`, [`Stalled::told`]), worded for
-/// people.
+/// Each conflict, failure, told skip (`skips`, [`Stalled::told`]) and told file that can't be
+/// read (`unread`, [`Stalled::unread`]) of `report`, worded for people.
 pub(super) fn notes(
     engine: &mut Engine,
     report: &SyncReport,
     skips: &[&(Op, Skip)],
+    unread: &[&Unread],
 ) -> Result<Vec<String>, StateError> {
     let mut notes = Vec::new();
     for c in &report.conflicts {
@@ -47,6 +48,25 @@ pub(super) fn notes(
     for (path, why) in &report.waiting {
         notes.push(format!(
             "{path}: can't be read yet ({why}), so changes around it wait till it can"
+        ));
+    }
+    // Those nothing else waits for that still can't be read after a while: a note a reason,
+    // however many files (a folder of them is one line, not hundreds).
+    let mut by_why: Vec<(&str, Vec<String>)> = Vec::new();
+    for file in unread {
+        match by_why.iter_mut().find(|(why, _)| *why == file.why) {
+            Some((_, paths)) => paths.push(file.path.clone()),
+            None => by_why.push((&file.why, vec![file.path.clone()])),
+        }
+    }
+    for (why, paths) in by_why {
+        let (it, is) = match paths.len() {
+            1 => ("it", "isn't"),
+            _ => ("they", "aren't"),
+        };
+        notes.push(format!(
+            "{}: can't be read ({why}), so {it} {is} synced till {it} can be",
+            listed(&paths)
         ));
     }
     // What a delete left aside that this folder can't place (sync semantics §8a): told, kept.
@@ -128,9 +148,13 @@ impl Told {
 }
 
 /// Stale skips sync after sync: per operation (node and kind), when it was first skipped and
-/// how often since, until it isn't skipped any more.
+/// how often since, until it isn't skipped any more. And the files a sync couldn't read
+/// ([`SyncReport::unread`]), each as an operation of its own kind.
 #[derive(Debug, Default)]
 pub(super) struct Stalled(HashMap<(NodeId, &'static str), Streak>);
+
+/// The kind a file that can't be read has in [`Stalled`] (no operation's: [`Op::kind`]).
+const READ: &str = "read";
 
 #[derive(Debug, Clone, Copy)]
 struct Streak {
@@ -160,28 +184,55 @@ impl Stalled {
             let tell = match why {
                 Skip::Unsyncable(_) | Skip::Refused(_) => true,
                 Skip::Waiting(_) => false,
-                Skip::Stale(_) => {
-                    let streak = self.0.entry(key).or_insert(Streak {
-                        first: now,
-                        last: now,
-                        skips: 0,
-                        told: false,
-                    });
-                    streak.last = now;
-                    streak.skips += 1;
-                    let stalled =
-                        streak.skips >= STALLED_SKIPS && now >= streak.first + STALLED_FOR;
-                    stalled && !std::mem::replace(&mut streak.told, stalled)
-                }
+                Skip::Stale(_) => self.stalls(key, now),
             };
             if tell {
                 told.push(item);
             }
         }
-        // A streak ends once the operation wasn't skipped for a while (settled, or not planned).
-        self.0.retain(|_, s| now < s.last + STALLED_FOR);
+        self.end_streaks(now);
         told
     }
+
+    /// The files a sync ended at `now` couldn't read to tell: those it couldn't
+    /// [`STALLED_SKIPS`] times over [`STALLED_FOR`] (once a streak), as a stale skip is. One
+    /// that can be read at the next try (an app held it for a moment) is never told.
+    pub(super) fn unread<'r>(&mut self, unread: &'r [Unread], now: Instant) -> Vec<&'r Unread> {
+        let mut seen = HashSet::new();
+        let told = (unread.iter())
+            .filter(|file| seen.insert(file.node) && self.stalls((file.node, READ), now))
+            .collect();
+        self.end_streaks(now);
+        told
+    }
+
+    /// Counts `key` as held back once more at `now`; whether its streak is to be told now
+    /// (it has lasted, and wasn't told).
+    fn stalls(&mut self, key: (NodeId, &'static str), now: Instant) -> bool {
+        let streak = self.0.entry(key).or_insert(Streak {
+            first: now,
+            last: now,
+            skips: 0,
+            told: false,
+        });
+        streak.last = now;
+        streak.skips += 1;
+        let stalled = streak.skips >= STALLED_SKIPS && now >= streak.first + STALLED_FOR;
+        stalled && !std::mem::replace(&mut streak.told, stalled)
+    }
+
+    /// A streak ends once it wasn't held back for a while (settled, read, or not planned).
+    fn end_streaks(&mut self, now: Instant) {
+        self.0.retain(|_, s| now < s.last + STALLED_FOR);
+    }
+}
+
+/// The files `unread` (some) for the log, at every sync that couldn't read them: the first
+/// few by name, and why the first couldn't be.
+pub(super) fn unread_line(unread: &[Unread]) -> String {
+    let paths: Vec<String> = unread.iter().map(|u| u.path.clone()).collect();
+    let why = unread.first().map_or("", |u| u.why.as_str());
+    format!("can't be read, tried again: {} ({why})", listed(&paths))
 }
 
 /// The deletes the guard held, as [`shown`] (named by `token`), as the status shows them;
@@ -596,6 +647,40 @@ mod tests {
         assert_eq!(
             nodes(stalled.told(&sync[..1], t0 + 23 * minute)),
             Vec::<NodeId>::new()
+        );
+    }
+
+    /// A file that can't be read is told as a stale skip is: once it has lasted, once a
+    /// streak; one read at the next try never.
+    #[test]
+    fn a_file_that_cant_be_read_is_told_once_it_lasts() {
+        let file = |name: &str| Unread {
+            node: NodeId::new(),
+            path: name.into(),
+            why: "Permission denied (os error 13)".into(),
+        };
+        let (stuck, passing) = (file("stuck.pst"), file("scanned.doc"));
+        let both = [stuck.clone(), passing];
+        let paths = |told: Vec<&Unread>| told.iter().map(|u| u.path.clone()).collect::<Vec<_>>();
+        let mut stalled = Stalled::default();
+        let t0 = Instant::now();
+        let minute = Duration::from_secs(60);
+        assert!(stalled.unread(&both, t0).is_empty(), "not at once");
+        // The retries of the backoff, the second file read at the first.
+        for secs in [5, 15, 35, 75, 155, 315, 615] {
+            let told = stalled.unread(&both[..1], t0 + Duration::from_secs(secs));
+            assert_eq!(paths(told).is_empty(), secs < 600, "after {secs} s");
+        }
+        assert!(
+            stalled.unread(&both[..1], t0 + 16 * minute).is_empty(),
+            "once"
+        );
+        // Read, then unreadable again much later: a new streak.
+        assert!(stalled.unread(&[], t0 + 30 * minute).is_empty());
+        assert!(stalled.unread(&both[..1], t0 + 31 * minute).is_empty());
+        assert_eq!(
+            unread_line(&both),
+            "can't be read, tried again: stuck.pst, scanned.doc (Permission denied (os error 13))"
         );
     }
 

@@ -1846,6 +1846,48 @@ fn a_folder_synced_with_another_identity_is_refused() -> R {
     Ok(())
 }
 
+/// A file that can't be read isn't synced, and nothing tells when it can be (an app letting go
+/// of a file it didn't change tells no one): the folder isn't left idle with it waiting, it
+/// tries again by itself, and "Sync now" tries too (#585). Readable again, it goes up.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_read_is_tried_again_by_itself() -> R {
+    use std::os::unix::fs::PermissionsExt;
+    let server = server();
+    let a = Device::start(&server, "a")?;
+    a.started()?;
+    // In place with one rename, unreadable from the start: no look finds it readable.
+    let made = a.root.with_file_name("locked.txt");
+    std::fs::write(&made, "held by an app")?;
+    std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::read(&made).is_ok() {
+        return Ok(()); // root reads anything: nothing to test
+    }
+    let file = a.root.join("locked.txt");
+    std::fs::rename(&made, &file)?;
+    let waits = || {
+        let s = a.status();
+        s.state == State::Idle && s.pending == 1 && s.error.is_none()
+    };
+    wait_until("it waits, idle", waits)?;
+    // Idle, and still at work on it: woken again and again, each time a sync that reads it.
+    for _ in 0..2 {
+        let woken = a.handle.woken();
+        wait_until("it tries again by itself", || a.handle.woken() > woken)?;
+        wait_until("it waits, idle", waits)?;
+    }
+    assert!(!on_server(&server, "locked.txt"));
+    let before = a.status().last_sync.map(|s| s.at);
+    a.handle.send(Command::SyncNow);
+    wait_until("asked, it tried", || {
+        waits() && a.handle.woken() > 0 && a.status().last_sync.map(|s| s.at) >= before
+    })?;
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
+    wait_until("it is up", || on_server(&server, "locked.txt"))?;
+    a.wait_idle()
+}
+
 /// A folder whose row in the DB can't be read isn't opened: its runner fails with nothing
 /// synced (its account starts it again later), and a runner started once the read works syncs.
 #[test]

@@ -162,6 +162,20 @@ pub(crate) fn not_free(s: &ReadTx<'_>, nodes: &[NodeId]) -> Result<Vec<NodeId>, 
     Ok(out)
 }
 
+/// Of `nodes`, the files here not hashed yet (being written, locked, unreadable): one query
+/// of their own index, none for no nodes.
+pub(crate) fn unhashed(s: &ReadTx<'_>, nodes: &[NodeId]) -> Result<Vec<NodeId>, StateError> {
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut unhashed = s.unhashed_files()?;
+    if !unhashed.is_empty() {
+        let among: HashSet<&NodeId> = nodes.iter().collect();
+        unhashed.retain(|n| among.contains(n));
+    }
+    Ok(unhashed)
+}
+
 /// Whether `row`, a file hashed on send (sync semantics §3, Hash on send), is free: nothing
 /// its bytes could be compared with, so it is sent as a new file without being read first.
 /// It has no base, its node isn't on the drive, nothing on the drive in its folder has its

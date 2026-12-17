@@ -1714,8 +1714,10 @@ impl Runner {
         let writes_to = self.cfg.sharer.as_ref().filter(|_| writes);
         let moved_out = report::moved_out_notes(report, writes_to);
         self.tell(moved_out);
-        let skips = self.stalled.told(&report.skipped, Instant::now());
-        report::notes(engine, report, &skips)
+        let now = Instant::now();
+        let skips = self.stalled.told(&report.skipped, now);
+        let unread = self.stalled.unread(&report.unread, now);
+        report::notes(engine, report, &skips, &unread)
     }
 
     /// Logs a sync that ended (its `result`), at info, every one: the folder, how long it took,
@@ -1754,6 +1756,9 @@ impl Runner {
                 r.adopted,
                 r.pending
             );
+            if !r.unread.is_empty() {
+                let _ = write!(line, ", can't be read {}", r.unread.len());
+            }
         }
         if let (Some(before), Some(after)) = (io_before, hbsync_platform::io::counted()) {
             let _ = write!(
@@ -1764,6 +1769,13 @@ impl Runner {
             );
         }
         tracing::info!("{line}");
+        // Which, and why: from the first sync that couldn't (the user is told once it lasts).
+        if let Ok(r) = result
+            && !r.unread.is_empty()
+        {
+            let folder = self.cfg.folder.display();
+            tracing::info!("{folder}: {}", report::unread_line(&r.unread));
+        }
     }
 
     /// Publishes a finished sync.

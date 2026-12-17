@@ -28,7 +28,8 @@ daemon writes one only when something asks for a sync; at most one every 5 min, 
 day, while work stays unfinished): the folder, how long it took, what asked for it (a change here
 or on the drive, a walk of the folder, asked, a wake-up, unfinished work, …), a start-up's
 catch-up (the folders the journal named, or a full walk and why), what it did (a failure is told
-on the next line, with its wait), and what the process read and wrote during it and in all (the
+on the next line, with its wait; so are the files it couldn't read, the first few by name, and
+why), and what the process read and wrote during it and in all (the
 gap between two lines is what happened between syncs). Those are the OS's counters for the whole
 process (`hbsync_platform::io`), so a folder's line counts what other folders did meanwhile: on
 Linux every read and write call (files, sockets, cache hits), on Windows read and write
@@ -297,7 +298,8 @@ included (service managers restart it then).
   the drive (notification socket; once its announcements have stopped for 1 s, at most 10 s
   after the first, so a burst of deletes from another device reaches the mass-delete guard
   whole), when the socket connects (again), and on request. A sync that left work unfinished
-  (the round limit, or operations skipped or failed; never deletes held for a confirmation)
+  (the round limit, operations skipped or failed, or a file it tried to read and couldn't,
+  sync semantics §6.3; never deletes held for a confirmation)
   is tried again after 5 s, doubling to 5 min while the tries do nothing and starting over
   after one that did some, without holding back other syncs; no sooner than the wait of what
   it left, where that has one (a write on its way to another identity's drive, a download's
