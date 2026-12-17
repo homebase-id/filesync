@@ -234,6 +234,8 @@ fn a_listing_behind_the_files_own_change_time_doesnt_keep_it_unhashed() -> R {
     // New bytes under its own name (the listing follows), then an attribute set and put back
     // under the other: its change time moves, and its folder's listing keeps the older one.
     f.write("d/f.txt", b"v2, longer")?;
+    // (Past the clock's step, so its change time isn't that of the write.)
+    std::thread::sleep(std::time::Duration::from_millis(50));
     hbsync_platform::ops::set_read_only(&link, true)?;
     hbsync_platform::ops::set_read_only(&link, false)?;
     let listed = hbsync_platform::listdir::list_dir(&f.root().join("d"))?;
@@ -242,8 +244,9 @@ fn a_listing_behind_the_files_own_change_time_doesnt_keep_it_unhashed() -> R {
     let (report, dirty) = f.scan()?;
     let own = hbsync_platform::stat(&path)?;
     if listed.ctime_ns == own.ctime_ns {
-        // A volume whose listings follow at once: nothing to show here.
-        eprintln!("the listing didn't lag the file: not NTFS?");
+        // A volume whose listings follow at once has nothing to show here; NTFS isn't one.
+        let family = hbsync_platform::fskind::detect(f.root())?;
+        assert_ne!(family, hbsync_platform::FsFamily::Ntfs, "the listing lags");
         return Ok(());
     }
     assert!(report.unhashed.is_empty(), "{:?}", report.unhashed);

@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -252,8 +252,8 @@ pub enum JobResult {
         file: CompletedFile,
         local_hash: ContentHash,
     },
-    /// An upload or a [`Job::Meta`] landed. Of an upload, the file's own change time once
-    /// all its bytes were read, for the item's row ([`Sent::ctime_ns`]).
+    /// An upload or a [`Job::Meta`] landed. Of an upload, the file's own change time at the
+    /// look before its first byte was read, for the item's row ([`Sent::ctime_ns`]).
     ///
     /// [`Sent::ctime_ns`]: crate::settle::Sent::ctime_ns
     Written(Written, Option<i64>),
@@ -487,10 +487,16 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
         } => (|| {
             let file = std::fs::File::open(path)?;
             // Changed since the scan saw it (it may have waited in the queue): no use sending
-            // it to be refused. (Bytes that aren't the hash's are refused by the drive.)
-            if !hbsync_platform::stat(path).is_ok_and(|m| seen.unchanged(&m)) {
+            // it to be refused. A file hashed before has its own fingerprint in its row: all
+            // of it counts. One hashed as it is sent has the scan's, whose change time alone
+            // is no change where that tells nothing (`Fingerprint::unchanged`).
+            let before = hbsync_platform::stat(path).ok().filter(|m| match hash {
+                SendHash::Known(_) => m.fingerprint() == *seen,
+                SendHash::OnSend(_) => seen.unchanged(m),
+            });
+            let Some(before) = before else {
                 return Err(JobError::Changed);
-            }
+            };
             let mut reader = Watched {
                 file,
                 path,
@@ -503,18 +509,10 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
             // the looks on the way read it: asked once they are all read. (Its local row
             // takes their hash only if it still shows all of `seen`: `FolderTx::sent_hash`.)
             let moved = AtomicBool::new(false);
-            // The file's own change time as its last byte was read, for its row. The scan's
-            // where a change time tells of a tag set meanwhile, which is to be read.
-            let ctime_ns = AtomicI64::new(seen.ctime_ns);
             let unchanged = || {
-                let now = hbsync_platform::stat(path)
-                    .ok()
-                    .filter(|m| seen.same_bytes(m));
-                moved.fetch_or(now.is_none(), Ordering::Relaxed);
-                if let (Some(m), false) = (&now, hbsync_platform::CHANGE_TIME_TELLS) {
-                    ctime_ns.store(m.ctime_ns, Ordering::Relaxed);
-                }
-                now.is_some()
+                let same = hbsync_platform::stat(path).is_ok_and(|m| seen.same_bytes(&m));
+                moved.fetch_or(!same, Ordering::Relaxed);
+                same
             };
             let hash = match *hash {
                 SendHash::Known(h) => Planned::Known(h),
@@ -530,10 +528,9 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
                 pace: Some(meter),
             });
             match write(remote, meta, target.as_ref(), *from, upload) {
-                Ok(written) => {
-                    let ctime_ns = ctime_ns.load(Ordering::Relaxed);
-                    Ok(JobResult::Written(written, Some(ctime_ns)))
-                }
+                // Its change time from before the read: one that moved while it was read
+                // (its bytes with it, maybe) differs from the row's at the next scan.
+                Ok(written) => Ok(JobResult::Written(written, Some(before.ctime_ns))),
                 // However the remote took the read that stopped.
                 Err(_) if reader.changed || moved.load(Ordering::Relaxed) => Err(JobError::Changed),
                 // The file, not the drive, failed.

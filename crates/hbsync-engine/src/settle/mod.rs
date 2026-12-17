@@ -37,8 +37,8 @@ pub(crate) struct Sent {
     /// The fingerprint the item's row had as it was planned: its row takes the hash if it
     /// still shows it.
     pub(crate) seen: Fingerprint,
-    /// The file's own change time once all its bytes were read, which the row takes with the
-    /// hash (the scan's may be another: [`hbsync_platform::CHANGE_TIME_TELLS`]).
+    /// The file's own change time at the look before its bytes were read, which the row takes
+    /// with the hash (the scan's may be another: [`hbsync_platform::CHANGE_TIME_TELLS`]).
     pub(crate) ctime_ns: i64,
     pub(crate) hash: ContentHash,
 }

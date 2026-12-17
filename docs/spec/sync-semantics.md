@@ -214,21 +214,28 @@ unhashed and read once quiet, as ever (§6.3).
 
 **A change time from two places.** A file's fingerprint (size, write time, change time, file
 id) is read from its folder's listing by the scan and from the file itself wherever its bytes
-are about to be used (hashed, sent). On Windows the two can differ in the change time: NTFS
-keeps a copy of a file's times in each folder it is in, and a change made under another of
-the file's names (a hard link in another folder) reaches that copy only when the file is next
-opened under this one (**[verified]** on Windows 10, filesync #586; what else leaves a listing
-behind isn't known). Nothing synced on Windows moves a change time alone (no tags, no
-executable bit), so there a difference in the change time alone, between a row and the file
-itself, is no change of the file (`hbsync_platform::CHANGE_TIME_TELLS`): the scan takes the
-hash it read with the file's own fingerprint, a file to send is sent (the drive checks a
-known hash against the bytes), and the row of a file hashed as it was sent takes the file's
-own change time with that hash. Told as a change, such a file was never hashed and never sent,
-and read again at each try. On macOS and Linux a listing reads the file itself, and a change
-time that moved alone tells of a tag set since (§11): the file is looked at again first, as
-ever. A change time that moved alone between two scans still has the file read again on every
-OS (filesync #587). Scan test `a_listing_behind_the_files_own_change_time_doesnt_keep_it_unhashed`,
-engine tests `a_change_time_that_moved_since_the_scan_doesnt_stop_the_upload` and
+are about to be used. On Windows the two can differ in the change time: NTFS keeps a copy of a
+file's times in each folder it is in, and a change made under another of the file's names (a
+hard link in another folder) reaches that copy only when the file is next opened under this
+one (**[verified]** on Windows 10, filesync #586; what else leaves a listing behind isn't
+known). Nothing synced on Windows moves a change time alone (no tags, no executable bit), so
+there (`hbsync_platform::CHANGE_TIME_TELLS`), where a file is hashed or sent:
+- the scan keeps the hash of a file whose own fingerprint differs from the listing's in the
+  change time alone, and its row takes the file's own;
+- a file to be hashed as it is sent, whose row has the scan's fingerprint, is sent though the
+  file's own change time is another, and its row takes, with the hash, the file's own change
+  time as it was at the look before its first byte (one that moved while it was read isn't
+  taken: the next scan reads the file).
+
+Told as a change, such a file was never hashed and never sent, and read again at each try. A
+file hashed before has its own fingerprint in its row, and any difference from the file,
+its change time too, has it read again first on every OS (filesync #587); so do the looks
+before a file here is replaced, moved or deleted, on every OS. On macOS and Linux a listing
+reads the file itself, and a change time that moved alone tells of a tag set since (§11): the
+file is looked at again first, as ever. Scan test
+`a_listing_behind_the_files_own_change_time_doesnt_keep_it_unhashed`, engine tests
+`a_change_time_that_moved_since_the_scan_doesnt_stop_the_upload`,
+`a_hashed_file_whose_change_time_moved_is_read_again_first` and
 `a_change_time_that_tells_of_tags_holds_the_upload_a_round`.
 
 ## 4. Merge rules

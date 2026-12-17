@@ -137,22 +137,23 @@ fn a_change_time_that_moved_since_the_scan_doesnt_stop_the_upload() -> R {
     Ok(())
 }
 
-/// A synced file edited and hashed, then its change time moved again before its upload (on
-/// Windows): the edit goes up as hashed (the drive checks the bytes against it), not held
-/// back a round.
-#[cfg(windows)]
+/// A file hashed by the scan has its own fingerprint in its row, all of which counts on every
+/// OS: its change time moved since (a rewrite that kept size and write time, maybe), it is
+/// read again before it is sent, not sent to be refused for its hash.
 #[test]
-fn an_edit_whose_change_time_moved_since_the_scan_goes_up() -> R {
+fn a_hashed_file_whose_change_time_moved_is_read_again_first() -> R {
     let server = server();
     let mut a = Client::new(&server, "a")?;
     a.write("doc.txt", "v1")?;
     a.sync()?;
     a.write("doc.txt", "v2, edited")?;
     a.engine.scan_local()?;
+    assert!(hashes(&mut a, "doc.txt")?.0.is_some(), "hashed by the scan");
     move_change_time(&a.root.join("doc.txt"))?;
     let report = a.engine.sync("2026-10-08", true)?;
-    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-    assert_eq!((report.ops_done, report.pending), (1, 0), "{report:?}");
+    assert_eq!(report.skipped.len(), 1, "{report:?}");
+    assert_eq!(a.remote.faults().uploads, 1, "v1 alone");
+    a.sync()?;
     let mut b = Client::new(&server, "b")?;
     b.sync()?;
     assert_eq!(b.read_text("doc.txt")?, "v2, edited");

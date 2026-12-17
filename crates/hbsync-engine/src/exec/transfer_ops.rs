@@ -291,9 +291,14 @@ impl Executor<'_> {
         let Some(row) = row else {
             return Err(Outcome::stale("gone locally"));
         };
-        // As the transfer looks at it, whose bytes these are.
-        let on_disk = hbsync_platform::stat(&self.disk.abs(&row.path));
-        if !on_disk.is_ok_and(|m| m.kind == EntryKind::File && row.fingerprint.unchanged(&m)) {
+        // As the transfer looks at it: a file to be hashed as it is sent has the scan's
+        // fingerprint, whose change time alone is no change where that tells nothing.
+        let unchanged = match row.send_hash {
+            true => hbsync_platform::stat(&self.disk.abs(&row.path))
+                .is_ok_and(|m| m.kind == EntryKind::File && row.fingerprint.unchanged(&m)),
+            false => self.on_disk_unchanged(&row),
+        };
+        if !unchanged {
             return Err(rescan(&mut self.report, &row.path));
         }
         let Some(file) = file else {

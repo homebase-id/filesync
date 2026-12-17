@@ -582,9 +582,10 @@ impl FolderTx<'_> {
 
     /// The upload of `node`'s file, hashed on send while it showed `seen`, sent bytes of
     /// content `hash`: its row takes that hash if it still shows `seen`, and is hashed on send
-    /// no more. With it, `ctime_ns`: the file's own change time once its bytes were all read
-    /// (`seen`'s, or on Windows what the file itself told then, which the next listing
-    /// shows: with the scan's it would be read again). Whether it took the hash: else it
+    /// no more. With it, `ctime_ns`: the file's own change time at the look before its bytes
+    /// were read (`seen`'s, or on Windows what the file itself told then, which the next
+    /// listing shows: with the scan's it would be read again; one that moved during the read
+    /// isn't taken, so that scan reads the file). Whether it took the hash: else it
     /// stays to be hashed, not free any more (it has a base), so it is read before it is
     /// planned again.
     pub fn sent_hash(
