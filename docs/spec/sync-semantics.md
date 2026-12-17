@@ -681,8 +681,8 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   135,000). Read through that index to each row for its kind, as it was, it cost more than
   the DB's size at every sync with work (172 MB on a PC with a 105 MB DB: filesync #595).
   What a folder's removal took along is read from Recently deleted outwards (nothing while
-  nothing is dirty or that is empty; else all of it for its folders, 3 to 5 MB at 10,000
-  items), not from every live node
+  nothing is dirty or that is empty; else its folders, from an index of them alone, an
+  entry per removed folder), not from every live node
   of the account (15 MB at 100,000). A sync of one change reads 1.4 to 1.7 MB at 20,000
   files with both, 8.6 MB before. (A row kept on
   disk by triggers cost a page, 4 KB, more in the WAL per file a commit added: 8.5 MB on a

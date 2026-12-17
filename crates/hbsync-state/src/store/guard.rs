@@ -57,6 +57,37 @@ static TAKEN_FILES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     )
 });
 
+/// [`ReadTx::confirmed_file_deletes`]' query (`?1`: the node).
+static CONFIRMED_FILES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "WITH RECURSIVE top(id) AS (SELECT {ID_OF}), \
+         sub(id) AS (SELECT id FROM top \
+           UNION SELECT l.id FROM local l JOIN sub ON l.parent = sub.id \
+           WHERE l.folder = $F), \
+         up(id) AS (SELECT m.parent FROM remote m WHERE m.id = (SELECT id FROM top) \
+           UNION SELECT m.parent FROM remote m JOIN up ON m.id = up.id), {} \
+         SELECT n.uuid, k.id IS NOT NULL AND d.id = (SELECT id FROM top), \
+           CASE WHEN d.id = (SELECT id FROM top) THEN \
+             k.id IS NOT NULL AND (coalesce({GONE_LOCALLY}, 0) \
+               OR coalesce(t.kind = 0 AND (b.id IS NULL OR b.kind = 0), 0)) \
+           ELSE coalesce(t.id IS NOT NULL AND t.kind = 0 AND {}, 0) END, \
+           coalesce(k.id IS NOT NULL AND {GONE_REMOTELY}, 0) \
+             OR coalesce(b.kind = 0 AND t.id IS NOT NULL, 0) \
+         FROM (SELECT id FROM sub) d LEFT JOIN dirty k ON k.folder = $F AND k.id = d.id \
+         JOIN nodes n ON n.id = d.id LEFT JOIN base b ON b.folder = $F AND b.id = d.id \
+         LEFT JOIN taken t ON t.id = d.id",
+        // The removed folders in `node`, and the one above it on the drive (`up`: its
+        // live folders' parents, up to the first not live): its removal takes what is
+        // in `node` along too (only what is in `node` is kept, below).
+        // (A plain join: the planner begins with these nodes.)
+        taken_along(
+            &removed_live("JOIN"),
+            "(n.id IN (SELECT id FROM sub) OR n.id IN (SELECT id FROM up))"
+        ),
+        removes_taken()
+    )
+});
+
 /// A recursive CTE `taken(id, at, kind)`: the live nodes a folder's removal took along
 /// (`along::taken_along`), each with the time of the removal that took it: below the removed
 /// folders `n` that `seeds` lets in, through live folders (a file takes nothing along).
@@ -105,9 +136,9 @@ impl ReadTx<'_> {
     ///   the drive holds, isn't.
     /// - Gone there: the synced ones.
     ///
-    /// One query, nothing read while nothing is dirty (no plan to judge): what is in Recently
-    /// deleted (its folders are picked from all of it), and what is live below them (hardly
-    /// ever any). Each node is taken once (one parent).
+    /// One query, nothing read while nothing is dirty (no plan to judge): the removed folders
+    /// (the index `removed_folders`), and what is live below them (hardly ever any). Each node
+    /// is taken once (one parent).
     fn taken_files(&self) -> Result<(u64, u64)> {
         self.count2(&TAKEN_FILES)
     }
@@ -146,36 +177,7 @@ impl ReadTx<'_> {
         &self,
         node: NodeId,
     ) -> Result<Option<(Vec<NodeId>, Vec<NodeId>)>> {
-        static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            format!(
-                "WITH RECURSIVE top(id) AS (SELECT {ID_OF}), \
-                 sub(id) AS (SELECT id FROM top \
-                   UNION SELECT l.id FROM local l JOIN sub ON l.parent = sub.id \
-                   WHERE l.folder = $F), \
-                 up(id) AS (SELECT m.parent FROM remote m WHERE m.id = (SELECT id FROM top) \
-                   UNION SELECT m.parent FROM remote m JOIN up ON m.id = up.id), {} \
-                 SELECT n.uuid, k.id IS NOT NULL AND d.id = (SELECT id FROM top), \
-                   CASE WHEN d.id = (SELECT id FROM top) THEN \
-                     k.id IS NOT NULL AND (coalesce({GONE_LOCALLY}, 0) \
-                       OR coalesce(t.kind = 0 AND (b.id IS NULL OR b.kind = 0), 0)) \
-                   ELSE coalesce(t.id IS NOT NULL AND t.kind = 0 AND {}, 0) END, \
-                   coalesce(k.id IS NOT NULL AND {GONE_REMOTELY}, 0) \
-                     OR coalesce(b.kind = 0 AND t.id IS NOT NULL, 0) \
-                 FROM (SELECT id FROM sub) d LEFT JOIN dirty k ON k.folder = $F AND k.id = d.id \
-                 JOIN nodes n ON n.id = d.id LEFT JOIN base b ON b.folder = $F AND b.id = d.id \
-                 LEFT JOIN taken t ON t.id = d.id",
-                // The removed folders in `node`, and the one above it on the drive (`up`: its
-                // live folders' parents, up to the first not live): its removal takes what is
-                // in `node` along too (only what is in `node` is kept, below).
-                // (A plain join: the planner begins with these nodes.)
-                taken_along(
-                    &removed_live("JOIN"),
-                    "(n.id IN (SELECT id FROM sub) OR n.id IN (SELECT id FROM up))"
-                ),
-                removes_taken()
-            )
-        });
-        let mut stmt = self.prep(&SQL)?;
+        let mut stmt = self.prep(&CONFIRMED_FILES)?;
         let rows = stmt.query_map([node.0.as_bytes()], |r| {
             Ok((
                 r.get::<_, Vec<u8>>(0)?,
@@ -249,9 +251,11 @@ mod tests {
     fn the_files_taken_along_are_read_from_what_is_removed() -> Result<()> {
         let plan = crate::migrations::plan(&TAKEN_FILES)?;
         let at = |step: &str| plan.iter().position(|p| p.starts_with(step));
+        // (The loop over the subquery's row, not its own steps, which are listed first
+        // wherever it is joined.)
         let (dirty, removed, live) = (
-            at("SEARCH dirty USING PRIMARY KEY (folder=?)"),
-            at("SCAN r"),
+            at("SCAN (subquery"),
+            at("SCAN r USING COVERING INDEX removed_folders"),
             at("SEARCH m USING INDEX remote_parent"),
         );
         assert!(
@@ -259,6 +263,16 @@ mod tests {
             "{plan:#?}"
         );
         assert!(!plan.iter().any(|p| p.starts_with("SCAN m")), "{plan:#?}");
+        Ok(())
+    }
+
+    /// What a confirmed delete covers is read from its node outwards, with a plain join: no
+    /// scan of Recently deleted, nor of every live node.
+    #[test]
+    fn a_confirmed_deletes_files_are_read_from_its_node() -> Result<()> {
+        let plan = crate::migrations::plan(&CONFIRMED_FILES)?;
+        let scans = |table: &str| plan.iter().any(|p| p.starts_with(&format!("SCAN {table}")));
+        assert!(!scans("r") && !scans("m") && !scans("n"), "{plan:#?}");
         Ok(())
     }
 

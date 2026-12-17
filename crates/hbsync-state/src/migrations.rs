@@ -30,7 +30,9 @@ const BASE: u32 = 13;
 /// reads it; `dirty` is keyed by folder first, as a folder reads its own marks in pages and
 /// counts them every sync (keyed by node, each read passed every other folder's), and its
 /// lookups of a node or a subtree name the folder too (`CROSS JOIN` where the planner would
-/// otherwise read the folder's whole dirty set).
+/// otherwise read the folder's whole dirty set). `base_parent` ends with a row's kind, after
+/// its folder: the count of a folder's base files reads that index alone, and a folder alone
+/// still matches none.
 const SCHEMA: &str = r#"
     -- Every node gets a small integer id once; every other table is keyed by it, so the
     -- 16-byte UUID is stored a single time. AUTOINCREMENT: an id is never handed out again,
@@ -285,6 +287,9 @@ const SCHEMA: &str = r#"
     ) WITHOUT ROWID;
     CREATE INDEX removed_at ON removed(removed_at);
     CREATE INDEX removed_parent ON removed(parent);
+    -- The removed folders alone: what the guard asks of them at each sync with work
+    -- (`ReadTx::taken_files`) is read here, not from every row of Recently deleted.
+    CREATE INDEX removed_folders ON removed(node, removed_at) WHERE kind = 1;
 
     -- File ids deleted for good (a tombstone, or an announced hard delete taken): Homebase never
     -- gives one back, so no row may put one back in the mirror or Recently deleted. With the
@@ -492,8 +497,12 @@ const MIGRATIONS: &[&str] = &[
     // kind, reading more than the DB's size at each sync with work (filesync #595). No page
     // more is written per file synced for it. The index is made again, once: a read of the
     // base (25 MB), 2 MB of log and 0.2 to 0.8 s per 100,000 base rows.
+    // The removed folders in an index of their own: what a folder's removal took along is
+    // asked of them at each sync with work, and Recently deleted holds a large delete's rows
+    // for weeks. An entry per removed folder, none per file.
     "DROP INDEX base_parent;
-    CREATE INDEX base_parent ON base(parent, name_key, folder, kind);",
+    CREATE INDEX base_parent ON base(parent, name_key, folder, kind);
+    CREATE INDEX removed_folders ON removed(node, removed_at) WHERE kind = 1;",
 ];
 
 /// The version this client makes and reads.
@@ -524,7 +533,9 @@ pub(crate) fn plan(sql: &str) -> Result<Vec<String>> {
     let mut conn = Connection::open_in_memory()?;
     apply(&mut conn)?;
     let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", sql.replace("$F", "1")))?;
-    let steps = st.query_map([], |r| r.get(3))?;
+    // (Its parameters unbound: a plan needs none.)
+    let unbound = vec![rusqlite::types::Null; st.parameter_count()];
+    let steps = st.query_map(rusqlite::params_from_iter(unbound), |r| r.get(3))?;
     Ok(steps.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -768,6 +779,22 @@ mod tests {
         frozen(include_str!("v24.sql"), 24)
     }
 
+    /// A DB of 0.50.0 to 0.51.2 (version 29), as SQLite keeps its schema.
+    fn version_29() -> Result<Connection> {
+        frozen(include_str!("v29.sql"), 29)
+    }
+
+    /// `conn`, of version 13 or later, brought up to version `to`.
+    fn up_to(conn: &Connection, to: u32) -> Result<()> {
+        sibling_hash_in_sql(conn)?;
+        let from = user_version(conn)?;
+        for sql in &MIGRATIONS[(from - BASE) as usize..(to - BASE) as usize] {
+            conn.execute_batch(sql)?;
+        }
+        conn.pragma_update(None, "user_version", to)?;
+        Ok(())
+    }
+
     /// The frozen schema `sql` of `version`.
     fn frozen(sql: &str, version: u32) -> Result<Connection> {
         let conn = Connection::open_in_memory()?;
@@ -856,7 +883,7 @@ mod tests {
         apply(&mut new)?;
         let new = shape(&new)?;
         assert!(new.len() > 20, "{new:#?}");
-        for mut upgraded in [version_13()?, version_24()?] {
+        for mut upgraded in [version_13()?, version_24()?, version_29()?] {
             apply(&mut upgraded)?;
             assert_eq!(user_version(&upgraded)?, VERSION);
             assert_eq!(new, shape(&upgraded)?);
@@ -892,13 +919,10 @@ mod tests {
     #[test]
     fn a_shares_db_reads_its_feed_again_for_what_may_be_changed() -> Result<()> {
         for shared in [true, false] {
-            // As of the version before it (28; what later migrations made stays, and is made
-            // again): nothing asked.
-            let mut conn = Connection::open_in_memory()?;
-            apply(&mut conn)?;
-            conn.execute_batch(
-                "ALTER TABLE remote DROP COLUMN writable; PRAGMA user_version = 28;",
-            )?;
+            // As of the version before it, its feed read again since: nothing asked.
+            let mut conn = version_24()?;
+            up_to(&conn, 28)?;
+            conn.execute("DELETE FROM kv WHERE key = 'remote.rereading'", [])?;
             if shared {
                 conn.execute(
                     "INSERT INTO kv (key, value) VALUES ('remote.shared', '1')",
