@@ -740,6 +740,9 @@ impl Sim {
                 .filter(|(_, s)| held.contains(&key(s)))
                 .map(|(n, _)| n)
                 .collect();
+            // What lost its name where none is renamed on the drive for it, left out of the
+            // engine's plan with what is in it (`leave_out`), its base kept where it is.
+            let mut lost_name: Vec<NodeId> = Vec::new();
             for n in newcomers {
                 if visible.contains(n) && !client.base.contains(n) {
                     return Err(format!(
@@ -749,6 +752,7 @@ impl Sim {
                 }
                 let blobs = (&ledger.blobs, &mut kept_here);
                 let left_out = set_aside(n, &mut visible, &mut synced, &mut base, blobs);
+                lost_name.extend(&left_out);
                 // Left out here: this client's tag changes of it aren't sent meanwhile.
                 waits_on.extend(left_out.into_iter().map(|n| (c, n)));
             }
@@ -797,6 +801,7 @@ impl Sim {
                 while let Some(n) = held.pop() {
                     let blobs = (&ledger.blobs, &mut kept_here);
                     for aside in set_aside(n, &mut visible, &mut synced, &mut base, blobs) {
+                        lost_name.push(aside);
                         let Some((folder, name)) = place(&client.local, aside) else {
                             continue;
                         };
@@ -847,11 +852,11 @@ impl Sim {
             // The base of a folder this client no longer syncs and holds nothing of (let go:
             // a name it ignores, §10; read-only, one the drive holds that isn't shared with
             // it, §13) stays while the base of what its plan leaves out is below it (what
-            // waits, here or not: its base is kept where it waits, and a base is a tree).
-            // Forgotten once that one is planned again. (Not for one below it that the drive
-            // refused, or that lost a name: the engine plans those, and the folder with
+            // waits, here or not, and what lost its name: its base is kept where it is, and
+            // a base is a tree). Forgotten once that one is planned again. (Not for one
+            // below it that the drive refused: the engine plans those, and the folder with
             // them.)
-            for n in out_of_plan {
+            for n in out_of_plan.into_iter().chain(lost_name) {
                 if !client.base.contains(n) {
                     continue;
                 }

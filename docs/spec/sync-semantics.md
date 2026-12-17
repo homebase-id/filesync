@@ -910,7 +910,10 @@ expected fingerprint is treated as done.
     below it is out of the plan (planned all the same, it was held at every sync for as
     long as the wait lasted). Forgotten once that one is planned again (plan
     `a_folder_let_go_keeps_its_base_while_what_waits_has_its_below_it`; simulator
-    `a_folder_let_go_here_keeps_its_base_while_what_waits_has_its_below_it`).
+    `a_folder_let_go_here_keeps_its_base_while_what_waits_has_its_below_it`). So it is
+    with one left out for its name (above; §13, "Names that meet at the top"): out of the
+    plan too, its record stays where it was, and a folder's above it with it (simulator
+    `a_folder_let_go_keeps_its_base_for_a_file_left_out_for_its_name`).
   - A node whose newer version it can't read (unreadable) is kept as it had it: a local edit
     goes up as a new node (a conflict copy, under a free name); a rename, tags, a delete or a
     download of it is refused and not tried again while it is the same; the drive's version
