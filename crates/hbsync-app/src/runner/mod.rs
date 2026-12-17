@@ -508,7 +508,8 @@ pub struct Runner {
     told: report::Told,
     /// Stale skips sync after sync: one that keeps coming back is told after all.
     stalled: report::Stalled,
-    /// The files the last sync that ran through tried to read and couldn't.
+    /// The files the last sync that ran through tried to read and couldn't
+    /// ([`SyncReport::unread`]).
     unread: HashSet<NodeId>,
     /// What scans skipped and told, each once ([`report::scan_notes`]).
     scan_told: HashSet<u64>,
@@ -1423,16 +1424,8 @@ impl Runner {
                     };
                     schedule.synced(Instant::now(), outcome);
                     if !report.stopped {
-                        // Read in vain, or too young to read: a later sync tries each.
-                        let unread = report.unread.iter().map(|u| u.node);
-                        let now: HashSet<NodeId> = unread.chain(report.young.clone()).collect();
-                        let unread = match now.is_empty() {
-                            true => schedule::Unread::None,
-                            false if now.is_subset(&self.unread) => schedule::Unread::Same,
-                            false => schedule::Unread::New,
-                        };
-                        self.unread = now;
-                        schedule.unread(Instant::now(), unread);
+                        let (unread, young) = report::unread_since(&report, &mut self.unread);
+                        schedule.unread(Instant::now(), unread, young);
                     }
                     match self.record(&mut p.engine, &report, took) {
                         Err(e) if self.ends_for(e.unusable()) => return Err(e.into()),

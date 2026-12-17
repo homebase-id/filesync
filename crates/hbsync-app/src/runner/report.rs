@@ -67,6 +67,25 @@ pub(super) fn notes(
     Ok(notes)
 }
 
+/// What `report` says to the schedule of the files it couldn't read
+/// ([`Schedule::unread`](super::schedule::Schedule::unread)): how those it read in vain
+/// stand to `before`, the ones of the sync before (which they replace), and whether it left
+/// any as too young to read.
+pub(super) fn unread_since(
+    report: &SyncReport,
+    before: &mut HashSet<NodeId>,
+) -> (super::schedule::Reread, bool) {
+    use super::schedule::Reread as Since;
+    let now: HashSet<NodeId> = report.unread.iter().map(|u| u.node).collect();
+    let since = match now.is_empty() {
+        true => Since::None,
+        false if now.is_subset(before) => Since::Same,
+        false => Since::New,
+    };
+    *before = now;
+    (since, !report.young.is_empty())
+}
+
 /// The files `unread` that nothing else waits for and that still can't be read after a while,
 /// worded: a note a reason, however many files (a folder of them is one line, not hundreds).
 fn unread_notes(unread: &[&Unread]) -> Vec<String> {
@@ -682,6 +701,40 @@ mod tests {
         // Read, then unreadable again much later: a new streak.
         assert!(told(&[], t0 + 40 * minute).is_empty());
         assert!(told(&files[..1], t0 + 41 * minute).is_empty());
+    }
+
+    /// What a sync's report tells the schedule: a file new among those read in vain starts
+    /// the clock over, the same ones or fewer don't, and one left as too young is told apart
+    /// (it asks for a try soon, whatever the others' wait).
+    #[test]
+    fn the_schedule_is_told_how_the_unread_files_changed() {
+        use super::super::schedule::Reread as Since;
+        let file = |node| Unread {
+            node,
+            path: "f".into(),
+            why: "locked".into(),
+            waited_for: false,
+        };
+        let (a, b, big) = (NodeId::new(), NodeId::new(), NodeId::new());
+        let report = |unread: &[NodeId], young: &[NodeId]| SyncReport {
+            unread: unread.iter().map(|n| file(*n)).collect(),
+            young: young.to_vec(),
+            ..SyncReport::default()
+        };
+        let mut before = HashSet::new();
+        let mut told =
+            |unread: &[NodeId], young: &[NodeId]| unread_since(&report(unread, young), &mut before);
+        assert_eq!(told(&[], &[]), (Since::None, false));
+        assert_eq!(told(&[a], &[]), (Since::New, false));
+        assert_eq!(told(&[a], &[big]), (Since::Same, true), "not new for it");
+        assert_eq!(told(&[a, b], &[]), (Since::New, false));
+        assert_eq!(told(&[b], &[]), (Since::Same, false), "fewer");
+        assert_eq!(told(&[], &[big]), (Since::None, true));
+        assert_eq!(
+            told(&[b], &[]),
+            (Since::New, false),
+            "back after all were read"
+        );
     }
 
     /// Files that can't be read make a note a reason, the first few named.

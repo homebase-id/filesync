@@ -341,9 +341,9 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
    time moved while it was read is being written: the scan its change brings reads it, and
    it says nothing. No event tells when such a file can be read (on Windows an app
    letting go of a file it didn't change tells no one), so a sync that tried a file in vain,
-   waited for or not, or left one as too young, is followed by another (daemon.md: 5 s after a file is first among
-   them, then twice as long each time up to an hour): a stat and an open of each such file
-   each time, for as long as it can't be read. A file that can
+   waited for or not, is followed by another (daemon.md: 5 s after a file is first among
+   them, then twice as long each time up to an hour; within 5 s for one left as too
+   young): a stat and an open of each such file each time, for as long as it can't be read. A file that can
    never be read keeps what waits for it waiting for as long. A large file being written (8 MiB or
    more, modified in the last 5 s, or changed while it was read) isn't read at every batch
    while the live watcher runs: it is left unhashed, and the observer looks again once it may

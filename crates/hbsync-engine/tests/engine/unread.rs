@@ -107,6 +107,12 @@ fn a_large_file_written_a_moment_ago_is_not_read_by_the_sync() -> R {
     a.sync()?;
     let size = hbsync_local::Settle::default().from_size as usize;
     a.write("big.bin", vec![7u8; size])?;
+    // Written this instant, however long the write took.
+    let big = fs::File::options()
+        .write(true)
+        .open(a.root.join("big.bin"))?;
+    big.set_modified(std::time::SystemTime::now())?;
+    drop(big);
     // Left unhashed by a scan (as the observer leaves one being written, or as one locked).
     let Some(held) = Held::hold(&a.root.join("big.bin"))? else {
         return Ok(());

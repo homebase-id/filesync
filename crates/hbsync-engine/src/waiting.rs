@@ -127,18 +127,28 @@ impl Waited {
         asked: &[NodeId],
         unhashed: &[NodeId],
     ) -> Result<bool, StateError> {
+        let asked: HashSet<NodeId> = asked.iter().copied().collect();
+        // Not looked at yet this pass; or left as too young, and asked for by now.
         let mut fresh: Vec<NodeId> = (asked.iter().chain(unhashed).copied())
-            .filter(|n| !self.looked.contains_key(n))
+            .filter(|n| match self.looked.get(n) {
+                None => true,
+                Some(Looked::Young) => asked.contains(n),
+                Some(_) => false,
+            })
             .collect();
         fresh.sort();
         fresh.dedup();
         if fresh.is_empty() {
             return Ok(false);
         }
-        let asked: HashSet<NodeId> = asked.iter().copied().collect();
         // A large file written a moment ago, as the observer leaves one at a batch.
         let now_ns = hbsync_platform::meta::system_time_ns(SystemTime::now());
         let young = |m: &hbsync_platform::LocalMeta| Settle::default().wait(m, now_ns).is_some();
+        // Looked at from here on (one asked for now isn't too young any more).
+        for node in &fresh {
+            self.looked.insert(*node, Looked::Left);
+            self.young.remove(node);
+        }
         // Those to read, by path: unchanged, and not too young.
         let mut read: HashMap<RelPath, (NodeId, RelPath, Fingerprint)> = HashMap::new();
         for (row, shown) in db.read(|s| rows_of(s, &fresh))? {
@@ -156,9 +166,6 @@ impl Waited {
                 }
                 None => {}
             }
-        }
-        for node in fresh {
-            self.looked.entry(node).or_insert(Looked::Left);
         }
         let paths: Vec<RelPath> = read.keys().cloned().collect();
         let mut again = false;
