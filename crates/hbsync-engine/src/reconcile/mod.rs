@@ -406,6 +406,7 @@ impl<'a> Reconciler<'a> {
             self.plan.ops
         );
         self.plan.waiting = self.waited_for();
+        self.plan.unhashed = self.unhashed();
         // The folders this page waits for, with everything of it below them.
         self.plan.waits_for_pages = self.going.iter().map(|n| self.masks.store_id(*n)).collect();
         self.plan.deferred = self.deferred.into_iter().collect();

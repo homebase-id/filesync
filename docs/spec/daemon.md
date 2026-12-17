@@ -27,9 +27,8 @@ The daemon's log has a line for every sync, failed ones too (info, about 300 byt
 daemon writes one only when something asks for a sync; at most one every 5 min, about 86 kB a
 day, while work stays unfinished): the folder, how long it took, what asked for it (a change here
 or on the drive, a walk of the folder, asked, a wake-up, unfinished work, …), a start-up's
-catch-up (the folders the journal named, or a full walk and why), what it did (a failure is told
-on the next line, with its wait; so are the files it couldn't read, the first few by name, and
-why), and what the process read and wrote during it and in all (the
+catch-up (the folders the journal named, or a full walk and why), what it did (how many files
+it couldn't read, if any; a failure is told on the next line, with its wait), and what the process read and wrote during it and in all (the
 gap between two lines is what happened between syncs). Those are the OS's counters for the whole
 process (`hbsync_platform::io`), so a folder's line counts what other folders did meanwhile: on
 Linux every read and write call (files, sockets, cache hits), on Windows read and write
@@ -298,12 +297,14 @@ included (service managers restart it then).
   the drive (notification socket; once its announcements have stopped for 1 s, at most 10 s
   after the first, so a burst of deletes from another device reaches the mass-delete guard
   whole), when the socket connects (again), and on request. A sync that left work unfinished
-  (the round limit, operations skipped or failed, or a file it tried to read and couldn't,
-  sync semantics §6.3; never deletes held for a confirmation)
+  (the round limit, or operations skipped or failed; never deletes held for a confirmation)
   is tried again after 5 s, doubling to 5 min while the tries do nothing and starting over
   after one that did some, without holding back other syncs; no sooner than the wait of what
   it left, where that has one (a write on its way to another identity's drive, a download's
-  second look: sync semantics §8a). After a failure it waits 5 s,
+  second look: sync semantics §8a). A sync that tried to read a file and couldn't (locked,
+  unreadable: sync semantics §6.3) is followed by another on a clock of its own, as nothing
+  tells when such a file can be read: after 5 s, then twice as long each time up to an hour,
+  whatever the syncs between did, and from 5 s again once every file was read. After a failure it waits 5 s,
   doubling to 5 min. When the socket connects again, a folder waiting for either goes at
   once.
 - **Announced changes** name their file (a minimal row, odin-core #1970): a file deleted for

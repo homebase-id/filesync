@@ -123,8 +123,8 @@ pub struct SyncReport {
     /// for (sync semantics §6.3), as paths, with why they couldn't be read.
     pub waiting: Vec<(String, String)>,
     /// Files here that this sync tried to read and couldn't (locked, unreadable; unchanged
-    /// since the scan that couldn't either), which nothing else waits for: not synced till
-    /// they can be read, and the sync is left unfinished for them (tried again).
+    /// since the scan that couldn't either): not synced till they can be read, by a later
+    /// sync (nothing tells when: whoever runs the syncs tries again).
     pub unread: Vec<Unread>,
     /// What is in the folder's `.hbsync/aside` that this device can't place (its state DB lost
     /// or replaced since, say), as paths in the folder: left there, for the user to look at and
@@ -1060,13 +1060,8 @@ impl Engine {
             }
             report.editable = self.editable.unwrap_or(false);
         }
-        // A file tried in vain is work left too: nothing tells when it can be read again (an
-        // app letting go of a file it didn't change tells no one), so the sync is tried again.
         report.unfinished = !swept
-            || (report.pending > 0
-                && !(report.skipped.is_empty()
-                    && report.failed.is_empty()
-                    && !self.waited.in_vain()));
+            || (report.pending > 0 && !(report.skipped.is_empty() && report.failed.is_empty()));
         if report.ops_done > 0 || report.feed.deleted > 0 {
             // Ids of nodes gone everywhere.
             self.db.write(|s| s.account().collect_nodes())?;
@@ -1320,10 +1315,9 @@ impl Engine {
         Ok(())
     }
 
-    /// `plan` leaves files here not hashed yet as they are (sync semantics §6.3), which
-    /// something else waits for or only their own sync does: those that can be are read now
-    /// ([`Waited::read`]), and `dirty` planned again if that hashed one or found another
-    /// change. What still waits is told, by name.
+    /// `plan` leaves the files here not hashed yet as they are (sync semantics §6.3): those
+    /// that can be are read now ([`Waited::read`]), and `dirty` planned again if that hashed
+    /// one or found another change. What still waits is told, by name.
     fn read_waiting(
         &mut self,
         plan: Plan,
@@ -1335,17 +1329,9 @@ impl Engine {
         // A file left to be hashed on send that isn't free to send (the drive has its node, or
         // something of its name: `view::file_content`) is read first, as one something waits
         // for: it is compared.
-        let mut read = plan.waiting.clone();
-        // And a file nothing else waits for: its own sync does, and no event tells when a
-        // file that couldn't be read can be (one let go unchanged, one allowed again).
-        let (not_free, mut alone) = self.db.read(|s| {
-            Ok((
-                view::not_free(s, &plan.deferred)?,
-                view::unhashed(s, &plan.deferred)?,
-            ))
-        })?;
-        read.extend(not_free);
-        read.extend(&alone);
+        // Each of them, whether something else waits for it or only its own sync does.
+        let mut read = plan.unhashed.clone();
+        read.extend(self.db.read(|s| view::not_free(s, &plan.deferred))?);
         // Read now, a file left to be hashed on send too.
         if !read.is_empty() {
             let now = ScanOptions {
@@ -1354,10 +1340,10 @@ impl Engine {
             };
             if self.waited.read(&mut self.db, root, &now, &read)? {
                 plan = self.plan(dirty, opts)?;
-                alone = self.db.read(|s| view::unhashed(s, &plan.deferred))?;
             }
         }
-        self.waited.tell(&mut self.db, &plan.waiting, &alone)?;
+        self.waited
+            .tell(&mut self.db, &plan.waiting, &plan.unhashed)?;
         Ok(plan)
     }
 

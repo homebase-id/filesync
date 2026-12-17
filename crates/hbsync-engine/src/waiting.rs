@@ -1,8 +1,7 @@
-//! The files here not hashed yet (sync semantics §6.3): those something waits for
-//! ([`crate::Plan::waiting`]) and those only their own sync waits for, as one folder's engine
-//! reads them again and tells them.
+//! The files here not hashed yet (sync semantics §6.3, [`crate::Plan::unhashed`]), as one
+//! folder's engine reads them again and tells them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use hbsync_local::{ScanOptions, rescan_entries};
@@ -13,31 +12,33 @@ use hbsync_types::NodeId;
 use crate::view;
 
 /// A file here that a sync tried to read and couldn't, unchanged since the scan that couldn't
-/// either (locked, unreadable), which nothing else waits for: it isn't synced till it can be.
+/// either (locked, unreadable): it isn't synced till it can be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unread {
     pub node: NodeId,
     /// The path the user knows it by.
     pub path: String,
     pub why: String,
+    /// Something else waits for it, and is told with it ([`crate::SyncReport::waiting`]).
+    pub waited_for: bool,
 }
 
 /// What one sync pass read of the files not hashed yet, and what it tells.
 #[derive(Debug, Default)]
 pub(crate) struct Waited {
-    /// The files not hashed yet that this sync pass read already, and why those it couldn't
-    /// read couldn't: each read once a pass.
-    read_once: HashMap<NodeId, Option<String>>,
+    /// The files not hashed yet that this sync pass looked at already, each once a pass; of
+    /// one it tried to read in vain, the path the user knows it by and why it couldn't.
+    read_once: HashMap<NodeId, Option<(String, String)>>,
     /// The files the current sweep found something waiting for, that couldn't be read
     /// ([`crate::SyncReport::waiting`]).
     waiting: Vec<(String, String)>,
-    /// The files the current sweep tried to read in vain that nothing else waits for
-    /// ([`crate::SyncReport::unread`]).
-    unread: Vec<Unread>,
+    /// The files read in vain that the current sweep's plans left as they were
+    /// ([`crate::SyncReport::unread`]), and whether something else waits for each.
+    unread: HashMap<NodeId, bool>,
 }
 
 impl Waited {
-    /// A new sync pass: each file waited for is read once more.
+    /// A new sync pass: each file not hashed yet is read once more.
     pub(crate) fn new_pass(&mut self) {
         self.waiting.clear();
         self.unread.clear();
@@ -45,38 +46,39 @@ impl Waited {
     }
 
     /// What is told of the current sweep so far, taken: what something waits for, and what
-    /// only its own sync does.
+    /// was read in vain (by path).
     pub(crate) fn take_told(&mut self) -> (Vec<(String, String)>, Vec<Unread>) {
-        (
-            std::mem::take(&mut self.waiting),
-            std::mem::take(&mut self.unread),
-        )
+        let mut unread: Vec<Unread> = std::mem::take(&mut self.unread)
+            .into_iter()
+            .filter_map(|(node, waited_for)| {
+                let (path, why) = self.read_once.get(&node)?.clone()?;
+                Some(Unread {
+                    node,
+                    path,
+                    why,
+                    waited_for,
+                })
+            })
+            .collect();
+        unread.sort_by(|a, b| a.path.cmp(&b.path));
+        (std::mem::take(&mut self.waiting), unread)
     }
 
-    /// Whether this sync pass tried to read a file and couldn't: work left, tried again (no
-    /// event tells of a file let go unchanged, or of one that can be read again).
-    pub(crate) fn in_vain(&self) -> bool {
-        self.read_once.values().any(Option::is_some)
-    }
-
-    /// A plan leaves the files here not hashed yet `waited` as they are (sync semantics §6.3;
-    /// something waits for them, or only their own sync does): those unchanged since the scan
-    /// that couldn't read them (locked, unreadable: one still changing is read by the scan its
-    /// change brings) are read now, each once a sync pass. True when that hashed one or found
-    /// another change: the plan is to be made again. Costs nothing where no file is left so;
-    /// then a row and a stat a file, an open (or a read) and a small write of each unchanged
-    /// one, and, if that hashed or found a change, one more plan.
+    /// A plan leaves the files here not hashed yet `unhashed` as they are (sync semantics
+    /// §6.3): those unchanged since the scan that couldn't read them (locked, unreadable: one
+    /// still changing is read by the scan its change brings) are read now, each once a sync
+    /// pass. True when that hashed one or found another change: the plan is to be made again.
+    /// Costs nothing where no file is left so; then a row and a stat a file, an open (or a
+    /// read) and a small write of each unchanged one, and, if that hashed or found a change,
+    /// one more plan.
     pub(crate) fn read(
         &mut self,
         db: &mut StateDb,
         root: &Path,
         scan_opts: &ScanOptions,
-        waited: &[NodeId],
+        unhashed: &[NodeId],
     ) -> Result<bool, StateError> {
-        if waited.is_empty() {
-            return Ok(false);
-        }
-        let fresh: Vec<NodeId> = waited
+        let fresh: Vec<NodeId> = unhashed
             .iter()
             .copied()
             .filter(|n| !self.read_once.contains_key(n))
@@ -85,7 +87,7 @@ impl Waited {
             return Ok(false);
         }
         let rows = db.read(|s| rows_of(s, &fresh))?;
-        let unchanged: Vec<(NodeId, RelPath)> = rows
+        let mut unchanged: HashMap<RelPath, (NodeId, RelPath)> = rows
             .into_iter()
             .filter(|(row, _)| {
                 // Its bytes as the scan saw them: size and mtime (a lock, or a mode change,
@@ -93,7 +95,7 @@ impl Waited {
                 hbsync_platform::meta::stat(&row.path.to_native(root))
                     .is_ok_and(|m| row.fingerprint.same_after_rename(&m))
             })
-            .map(|(row, _)| (row.node, row.path))
+            .map(|(row, shown)| (row.path, (row.node, shown)))
             .collect();
         for node in fresh {
             self.read_once.insert(node, None);
@@ -101,58 +103,49 @@ impl Waited {
         if unchanged.is_empty() {
             return Ok(false);
         }
-        let paths: Vec<RelPath> = unchanged.iter().map(|(_, p)| p.clone()).collect();
+        let paths: Vec<RelPath> = unchanged.keys().cloned().collect();
         let scan = rescan_entries(db, root, &[], &paths, scan_opts)?;
         // A read that failed again marks its node dirty again and records nothing new:
         // planned again only for a hash or another change found.
         let again = scan.hashed > 0 || scan.dirty > scan.unhashed.len();
-        let nodes: HashMap<RelPath, NodeId> = unchanged.into_iter().map(|(n, p)| (p, n)).collect();
         for (path, why) in scan.unhashed {
-            if let Some(node) = nodes.get(&path) {
-                self.read_once.insert(*node, Some(why));
+            if let Some((node, shown)) = unchanged.remove(&path) {
+                self.read_once.insert(node, Some((shown.to_string(), why)));
             }
         }
         Ok(again)
     }
 
-    /// Tells what still waits (after [`Waited::read`]), by name: the path the user knows each
-    /// file by, and why it couldn't be read. Of the files `waited`, which something else waits
-    /// for, each; of `alone`, which only their own sync waits for, those this pass tried in
-    /// vain (one being written is read once it is quiet, and says nothing meanwhile).
+    /// Tells what a plan leaves waiting (after [`Waited::read`]), by name: of its files not
+    /// hashed yet (`unhashed`), those this pass read in vain; and of those something else
+    /// waits for (`waited`, among them), each, with why it couldn't be read (one being
+    /// written that nothing waits for is read once it is quiet, and says nothing meanwhile).
     pub(crate) fn tell(
         &mut self,
         db: &mut StateDb,
         waited: &[NodeId],
-        alone: &[NodeId],
+        unhashed: &[NodeId],
     ) -> Result<(), StateError> {
-        let in_vain = |node: &NodeId| self.read_once.get(node).cloned().flatten();
-        // Tried in vain this pass, not waited for, not told this sweep.
-        let skip: HashSet<NodeId> = (waited.iter().copied())
-            .chain(self.unread.iter().map(|u| u.node))
-            .collect();
-        let alone: Vec<NodeId> = (alone.iter().copied())
-            .filter(|n| !skip.contains(n) && in_vain(n).is_some())
-            .collect();
-        if waited.is_empty() && alone.is_empty() {
-            return Ok(());
-        }
-        let (waited, alone) = db.read(|s| Ok((rows_of(s, waited)?, rows_of(s, &alone)?)))?;
-        for (row, shown) in waited {
-            let told = (
-                shown.to_string(),
-                in_vain(&row.node).unwrap_or_else(|| "being written".into()),
-            );
-            if !self.waiting.contains(&told) {
-                self.waiting.push(told);
+        for node in unhashed {
+            if let Some(Some(_)) = self.read_once.get(node) {
+                self.unread.entry(*node).or_insert(false);
             }
         }
-        for (row, shown) in alone {
-            if let Some(why) = in_vain(&row.node) {
-                self.unread.push(Unread {
-                    node: row.node,
-                    path: shown.to_string(),
-                    why,
-                });
+        if waited.is_empty() {
+            return Ok(());
+        }
+        let rows = db.read(|s| rows_of(s, waited))?;
+        for (row, shown) in rows {
+            let why = match self.read_once.get(&row.node) {
+                Some(Some((_, why))) => {
+                    self.unread.insert(row.node, true);
+                    why.clone()
+                }
+                _ => "being written".into(),
+            };
+            let told = (shown.to_string(), why);
+            if !self.waiting.contains(&told) {
+                self.waiting.push(told);
             }
         }
         Ok(())

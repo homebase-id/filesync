@@ -198,6 +198,46 @@ impl<R: Remote + Clone + 'static> TestClient<R> {
     }
 }
 
+/// A file nothing can read until this is dropped, its bytes and times untouched: by its mode
+/// on Unix, held open unshared on Windows (an app's lock).
+#[derive(Debug)]
+pub struct Held {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    _open: fs::File,
+}
+
+impl Held {
+    /// `None` where the file can be read all the same (root reads anything): nothing to test.
+    pub fn hold(path: &Path) -> io::Result<Option<Held>> {
+        #[cfg(unix)]
+        let held = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000))?;
+            Held {
+                path: path.to_path_buf(),
+            }
+        };
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            Held {
+                _open: fs::OpenOptions::new().read(true).share_mode(0).open(path)?,
+            }
+        };
+        Ok(fs::read(path).is_err().then_some(held))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o644));
+    }
+}
+
 /// [`TestClient::entries`] of any folder `dir`.
 pub fn entries_of(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();

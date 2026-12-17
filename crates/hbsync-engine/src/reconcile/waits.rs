@@ -138,6 +138,13 @@ impl Reconciler<'_> {
         is_unhashed_file(self.input, node) || self.name_takers.contains(&node)
     }
 
+    /// Every file here not hashed yet ([`Plan::unhashed`]), by its id in the store.
+    pub(super) fn unhashed(&self) -> Vec<NodeId> {
+        (self.by_file.iter())
+            .map(|(node, _)| self.masks.store_id(*node))
+            .collect()
+    }
+
     /// The files here not hashed yet that something else waits for ([`Plan::waiting`]), by
     /// their ids in the store.
     pub(super) fn waited_for(&self) -> Vec<NodeId> {

@@ -1418,6 +1418,9 @@ impl Runner {
                         Synced::Done
                     };
                     schedule.synced(Instant::now(), outcome);
+                    if !report.stopped {
+                        schedule.unread(Instant::now(), !report.unread.is_empty());
+                    }
                     match self.record(&mut p.engine, &report, took) {
                         Err(e) if self.ends_for(e.unusable()) => return Err(e.into()),
                         Err(e) => {
@@ -1714,9 +1717,7 @@ impl Runner {
         let writes_to = self.cfg.sharer.as_ref().filter(|_| writes);
         let moved_out = report::moved_out_notes(report, writes_to);
         self.tell(moved_out);
-        let now = Instant::now();
-        let skips = self.stalled.told(&report.skipped, now);
-        let unread = self.stalled.unread(&report.unread, now);
+        let (skips, unread) = (self.stalled).told(&report.skipped, &report.unread, Instant::now());
         report::notes(engine, report, &skips, &unread)
     }
 
@@ -1769,13 +1770,6 @@ impl Runner {
             );
         }
         tracing::info!("{line}");
-        // Which, and why: from the first sync that couldn't (the user is told once it lasts).
-        if let Ok(r) = result
-            && !r.unread.is_empty()
-        {
-            let folder = self.cfg.folder.display();
-            tracing::info!("{folder}: {}", report::unread_line(&r.unread));
-        }
     }
 
     /// Publishes a finished sync.
