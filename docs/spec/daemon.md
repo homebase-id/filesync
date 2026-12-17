@@ -888,13 +888,15 @@ included (service managers restart it then).
   it without a timer of their own.
 - **Recently synced:** each upload, download, move and delete, with its path, size and time;
   more than 10 of one kind in one folder in one round of a sync (up to 20,000 items) become
-  one entry for the folder. The newest 500 are kept in the folder's state DB (table `synced`),
-  so the list survives a restart. While a round runs, what it has done is on the list each by
+  one entry for the folder. The newest 500 are kept in the folder's state DB (table `synced`;
+  up to 50 more while a round runs, and after one whose entries stayed as they were), so the
+  list survives a restart. While a round runs, what it has done is on the list each by
   itself, the round's newest 50, above what the list held before: written every two seconds
   at most, and not in a round's first two (about 11 kB to the state DB each time, measured;
   a sync over sooner writes the list once, at its end, as before), and `synced_added` moves
   with it. At the round's end its entries are put in their place, taken together as above. A
-  round that fails leaves the single ones.
+  round that fails leaves the single ones. A write of the list that fails is logged and
+  fails no sync.
 
 - **Recently deleted:** the account's removed nodes (node schema, "Recently deleted"), kept in
   its state DB (table `removed`), listed newest first with their path and the folder each comes
@@ -1055,8 +1057,10 @@ Replies:
   account (that identity; left out otherwise: such a folder is read-only, sync semantics
   §13, and never the main folder, whatever its `kind`), `state`, `progress` (while `starting` or
   `syncing`, once the sync has a plan; its totals grow as each batch of up to 20,000 items is
-  planned), `paused_until`, `held_deletes`, and the counts `notes_added` and `synced_added`
-  that tell a client what is new. The main folder of an account other identities share with
+  planned), `paused_until`, `held_deletes`, and `notes_added` and `synced_added`, which tell
+  a client that there is something new: `notes_added` counts the notes, `synced_added` moves
+  whenever the recently synced list changes (while a sync runs too; it counts nothing). The
+  main folder of an account other identities share with
   has `shares`, where its folder of shares is: `{"at":{"name":"Shared"}}`, `"gone"` (on
   record and not at its top: shares are off), or `{"unmade":{"why":"…"}}` (it couldn't be
   made, tried again); left out for an account nothing is shared with.

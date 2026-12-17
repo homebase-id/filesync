@@ -84,7 +84,8 @@ impl ReadTx<'_> {
     }
 
     /// A mark in the list: what any folder adds from now on comes after it
-    /// ([`FolderTx::keep_synced_after`]).
+    /// ([`FolderTx::keep_synced_after`]). It is the newest entry's id, and holds as long as
+    /// no id is given twice (`synced.id` is `AUTOINCREMENT`).
     pub fn synced_mark(&self) -> Result<i64> {
         Ok(self
             .prep("SELECT COALESCE(MAX(id), 0) FROM synced")?

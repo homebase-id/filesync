@@ -2003,8 +2003,12 @@ fn the_recently_synced_list_follows_the_syncs() -> R {
     let a = Device::start(&server, "a")?;
     a.write("Docs/one.txt", "1")?;
     a.write("two.txt", "22")?;
-    wait_until("both are listed", || a.status().synced_added == 2)?;
     // The list is the folder's state DB's.
+    wait_until("both are listed", || {
+        recent_synced(&a.root).is_ok_and(|recent| recent.len() == 2)
+    })?;
+    // Told as it changed (a count of nothing: an entry listed twice moves it twice).
+    assert!(a.status().synced_added >= 2);
     let recent = recent_synced(&a.root)?;
     assert_eq!(recent.len(), 2);
     assert!(

@@ -1,7 +1,8 @@
 //! Watching the daemon from a thread of its own: its status as the daemon sends it when it
 //! changes (a connection kept open, read on a thread of its own: [`control::watch`]), the
-//! recently synced list when a sync ended, and starting the daemon when it isn't running. It
-//! asks once more when woken (after an action); once a minute it shows what it was sent again
+//! recently synced list when it changed (while a sync runs too), and starting the daemon when
+//! it isn't running. It asks once more when woken (after an action); once a minute it shows
+//! what it was sent again
 //! (the menu's "2 min ago") and looks whether this program was replaced on disk. While the daemon
 //! isn't running it looks every second (it is starting), every ten (nothing set up yet), or once
 //! a minute (syncing stopped: Start syncing looks at once). The tray keeps it running while a
@@ -86,7 +87,8 @@ fn quit(paths: &Paths, send: &Sender, stop: bool) {
 #[derive(Default)]
 struct Watcher {
     recent: Vec<RecentItem>,
-    /// The daemon's `synced_added` when the recent list was read.
+    /// The daemon's `synced_added` when the recent list was read (none: to be read; another
+    /// daemon counts from nothing again, and may be at the same number).
     read_at: Option<u64>,
     next_start: Option<Instant>,
     start_failed: Option<String>,
@@ -134,7 +136,7 @@ impl Watcher {
                     self.show(paths, status)
                 }
                 Poke::Gone => {
-                    (self.watching, self.pushed) = (false, None);
+                    (self.watching, self.pushed, self.read_at) = (false, None, None);
                     // Not at once again: a daemon refusing the watch would be asked in a loop.
                     self.watch_after = Some(Instant::now() + STARTING);
                     self.look(paths, send)
@@ -205,6 +207,7 @@ impl Watcher {
             Ok(Some(status)) => Some(status),
             // Not running: started if a folder is set up, unless syncing was stopped.
             Ok(None) => {
+                self.read_at = None;
                 return match control::configured(paths) {
                     Ok(Some(_)) if control::stopped(paths) => {
                         // Started again, it starts at once.
@@ -214,7 +217,6 @@ impl Watcher {
                     Ok(Some(_)) => self.start(paths, send),
                     Ok(None) => {
                         self.recent.clear();
-                        self.read_at = None;
                         Daemon::NotSetUp
                     }
                     Err(e) => Daemon::Starting(Some(e.to_string())),

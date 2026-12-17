@@ -1026,3 +1026,44 @@ fn clash_loser_after_stopped_runs(file: &str, parks: bool) -> R {
     assert_eq!(names, expected);
     Ok(())
 }
+
+/// A crash just before or after any commit of a run that puts what it does on the recent list
+/// as it goes (#589: commits of the list's own among them): the devices converge, and the
+/// list names nothing twice.
+#[test]
+fn a_crash_while_the_list_is_written_as_the_run_goes_converges() -> R {
+    for before in [true, false] {
+        for at in 0.. {
+            let server = server();
+            let telling = |cfg: &mut hbsync_engine::EngineConfig| {
+                cfg.exec.told_every = std::time::Duration::ZERO;
+            };
+            let mut a = Client::with_config(&server, "a", telling)?;
+            let mut b = Client::new(&server, "b")?;
+            a.sync()?;
+            // More in one folder than are listed each by itself at a round's end.
+            for i in 0..11 {
+                a.write(&format!("d/f{i}.txt"), format!("file {i}"))?;
+            }
+            let crashed = common::crash(&mut a, common::Kept::All, move |now, n| {
+                n == at && (now == Commit::Before) == before
+            })?;
+            a.sync()?;
+            b.sync()?;
+            assert_eq!(a.tree_text(""), b.tree_text(""), "commit {at}");
+            let listed = StateDb::open(&a.db_path())?.read(|s| s.recent_synced(1000))?;
+            let files: u64 = listed.iter().map(|e| e.files).sum();
+            let mut paths: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+            paths.sort_unstable();
+            paths.dedup();
+            assert_eq!(paths.len(), listed.len(), "commit {at}: {listed:?}");
+            assert!(files <= 11, "commit {at}: {listed:?}");
+            if !crashed {
+                // Past the run's last commit.
+                assert!(at > 11, "only {at} commits");
+                break;
+            }
+        }
+    }
+    Ok(())
+}

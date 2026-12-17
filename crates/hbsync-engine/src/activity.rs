@@ -34,8 +34,9 @@ pub struct Counters {
     pub files_total: AtomicU64,
     pub bytes_done: AtomicU64,
     pub bytes_total: AtomicU64,
-    /// Entries put on the recent list for as long as these counters live (never started
-    /// over): whoever shows the list reads it again when this moves, while a sync runs too.
+    /// Moves whenever the recent list changes, for as long as these counters live (never
+    /// started over; no count of anything: an entry listed by itself and again in a group
+    /// moves it twice): whoever shows the list reads it again then, while a sync runs too.
     pub listed: AtomicU64,
 }
 

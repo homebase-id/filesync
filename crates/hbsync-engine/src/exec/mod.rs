@@ -343,7 +343,7 @@ impl<'a> Executor<'a> {
     /// Runs a plan's operations, in order.
     pub(crate) fn run(mut self, ops: Vec<Op>) -> Result<ExecReport, StateError> {
         self.run_ops(ops)?;
-        self.list_grouped()?;
+        self.list_grouped();
         self.report.on_their_way = self.on_their_way;
         Ok(self.report)
     }
@@ -456,7 +456,7 @@ impl<'a> Executor<'a> {
             if self.crashed {
                 return Err(StateError::Conflict("crash point reached".into()));
             }
-            self.tell()?;
+            self.tell();
         }
         Ok(())
     }
@@ -464,15 +464,18 @@ impl<'a> Executor<'a> {
     /// Puts what the run did since it last told on the recent list, each entry by itself, for
     /// whoever looks while the run goes on: a round of a first upload takes hours (#589). No
     /// more often than [`ExecConfig::told_every`]. The run's newest [`activity::LIVE`] are
-    /// kept, above what the list held before.
-    fn tell(&mut self) -> Result<(), StateError> {
+    /// kept, above the newest [`activity::KEEP`] of what the list held before. The list is
+    /// for people to look at: a write of it that fails is logged, and the run goes on.
+    fn tell(&mut self) {
         let new = &self.report.synced[self.told..];
         if new.is_empty() || self.told_at.elapsed() < self.cfg.told_every {
-            return Ok(());
+            return;
         }
+        // Tried again no sooner, written or not.
+        self.told_at = Instant::now();
         let kept = &new[new.len().saturating_sub(activity::LIVE)..];
         let mark = self.listed_after;
-        let mark = self.db.write(|s| {
+        let wrote = self.db.write(|s| {
             let mark = mark.map_or_else(|| s.synced_mark(), Ok)?;
             // Room for them among the run's first: the list's own length is kept by taking
             // its oldest off, which were there before the run.
@@ -481,39 +484,46 @@ impl<'a> Executor<'a> {
             s.folder()
                 .add_synced(kept, activity::KEEP + activity::LIVE)?;
             Ok(mark)
-        })?;
-        self.listed_after = Some(mark);
-        self.progress
-            .listed
-            .fetch_add(new.len() as u64, Ordering::Relaxed);
-        self.told = self.report.synced.len();
-        self.told_at = Instant::now();
-        Ok(())
+        });
+        match wrote {
+            Ok(mark) => {
+                self.listed_after = Some(mark);
+                self.progress
+                    .listed
+                    .fetch_add(new.len() as u64, Ordering::Relaxed);
+                self.told = self.report.synced.len();
+            }
+            Err(e) => tracing::warn!("the recently synced list wasn't written: {e}"),
+        }
     }
 
     /// The run's entries taken together ([`activity::group`]), on the list in place of those
     /// it put there as it went: those are left where they are the same (all of them there,
-    /// none grouped, none dropped).
-    fn list_grouped(&mut self) -> Result<(), StateError> {
+    /// none grouped, none dropped; the list may then be [`activity::LIVE`] longer than it is
+    /// kept, till a later run's end). A write that fails is logged, as [`Executor::tell`]'s:
+    /// what the run did and learned is reported all the same.
+    fn list_grouped(&mut self) {
         let each = self.report.synced.len();
         let synced = std::mem::take(&mut self.report.synced);
-        let synced = activity::group(synced, activity::GROUP_OVER);
+        self.report.synced = activity::group(synced, activity::GROUP_OVER);
+        let synced = &self.report.synced;
         let mark = self.listed_after;
-        let as_listed =
-            mark.is_some() && self.told == each && synced.len() == each && each <= activity::LIVE;
-        if !as_listed {
-            self.db.write(|s| {
-                if let Some(mark) = mark {
-                    s.folder().keep_synced_after(mark, 0)?;
-                }
-                s.folder().add_synced(&synced, activity::KEEP)
-            })?;
-            self.progress
-                .listed
-                .fetch_add(synced.len() as u64, Ordering::Relaxed);
+        if mark.is_some() && self.told == each && synced.len() == each && each <= activity::LIVE {
+            return;
         }
-        self.report.synced = synced;
-        Ok(())
+        let wrote = self.db.write(|s| {
+            if let Some(mark) = mark {
+                s.folder().keep_synced_after(mark, 0)?;
+            }
+            s.folder().add_synced(synced, activity::KEEP)
+        });
+        match wrote {
+            Ok(()) => {
+                let added = synced.len() as u64;
+                self.progress.listed.fetch_add(added, Ordering::Relaxed);
+            }
+            Err(e) => tracing::warn!("the recently synced list wasn't written: {e}"),
+        }
     }
 
     /// Whether `op`, which writes the drive from a read-only folder (§13), is a write this
@@ -857,10 +867,10 @@ impl<'a> Executor<'a> {
                 }
                 // With none, when nothing finished for a while: what did before isn't left
                 // untold for as long as a large file takes.
-                let committed = self.commit_ran(ran, &mut pending);
-                if let Err(e) = committed.and_then(|()| self.tell()) {
+                if let Err(e) = self.commit_ran(ran, &mut pending) {
                     first_error = Some(e);
                 }
+                self.tell();
                 first_error.is_none() && !self.should_stop() && !self.schedule.backing_off()
             },
         );
