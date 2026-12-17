@@ -5,20 +5,24 @@
 //! records in both the old and the new folder.
 //!
 //! The journal is read with `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`, which doesn't need
-//! administrator rights (Windows 10 1709+). The volume is opened read-only first and with no
-//! access rights as a fallback. Not yet verified as a non-admin: CI runners are administrators.
+//! administrator rights (Windows 10 1709+), through a handle to the sync root: the journal is
+//! the volume's whatever folder the handle is on, so every change on the volume comes back,
+//! at any depth and outside the root too, without file names (none are read here). Not
+//! through the volume's device (`\\.\C:`): a program that isn't elevated may open that only
+//! without access, and the journal's controls refuse such a handle (`ERROR_INVALID_FUNCTION`),
+//! which left every installed Drive without a journal (filesync #604; **[verified]** on
+//! Windows 10 19045, unelevated: a folder's handle takes the query and the read, opened with
+//! no access too). CI's runners are administrators: they don't show the difference.
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::GENERIC_READ;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GetVolumePathNameW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
@@ -45,14 +49,13 @@ pub(crate) struct UsnJournal {
 impl UsnJournal {
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
         let volume_serial = crate::stat(root)?.file_id.volume;
-        let device = volume_device(root)?;
-        let open = |access: u32| {
-            OpenOptions::new()
-                .access_mode(access)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-                .open(&device)
-        };
-        let volume = open(GENERIC_READ).or_else(|_| open(0))?;
+        // The root itself, as a folder is opened, with no access asked: it is only the way to
+        // its volume's journal, and is renamed or deleted as if not open.
+        let volume = OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(root)?;
         let journal = UsnJournal {
             volume,
             volume_serial,
@@ -224,23 +227,6 @@ fn classify(err: io::Error) -> JournalError {
         ) => JournalError::Unusable(err.to_string()),
         _ => JournalError::Io(err),
     }
-}
-
-/// `\\.\C:` for a path on drive C (or the volume GUID path for mounted folders).
-fn volume_device(path: &Path) -> io::Result<String> {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut buf = [0u16; 1024];
-    // SAFETY: NUL-terminated input, output buffer with its length.
-    if unsafe { GetVolumePathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let mount = String::from_utf16_lossy(&buf[..len]);
-    let mount = mount.trim_end_matches('\\');
-    Ok(match mount.strip_prefix(r"\\?\") {
-        Some(guid_path) => format!(r"\\.\{guid_path}"),
-        None => format!(r"\\.\{mount}"),
-    })
 }
 
 #[cfg(test)]
