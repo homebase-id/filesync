@@ -517,6 +517,17 @@ pub(crate) fn check(version: u32) -> Result<()> {
     }
 }
 
+/// SQLite's plan for `sql` in a new DB, a line per step (`$F`: folder 1). The planner has no
+/// statistics to go by, so the schema alone decides it.
+#[cfg(test)]
+pub(crate) fn plan(sql: &str) -> Result<Vec<String>> {
+    let mut conn = Connection::open_in_memory()?;
+    apply(&mut conn)?;
+    let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", sql.replace("$F", "1")))?;
+    let steps = st.query_map([], |r| r.get(3))?;
+    Ok(steps.collect::<rusqlite::Result<_>>()?)
+}
+
 /// A DB's parts ([`parts`]).
 type Parts = BTreeSet<(String, String, String)>;
 
@@ -849,26 +860,6 @@ mod tests {
             apply(&mut upgraded)?;
             assert_eq!(user_version(&upgraded)?, VERSION);
             assert_eq!(new, shape(&upgraded)?);
-        }
-        Ok(())
-    }
-
-    /// The guard's count of a folder's base files reads the index `base_parent` alone, in a new
-    /// DB and an upgraded one: not each row for its kind, through the index, which read more
-    /// than the DB's size at every sync with work (filesync #595).
-    #[test]
-    fn the_base_file_count_reads_the_index_alone() -> Result<()> {
-        let mut new = Connection::open_in_memory()?;
-        apply(&mut new)?;
-        let mut upgraded = version_24()?;
-        apply(&mut upgraded)?;
-        for conn in [new, upgraded] {
-            let sql = crate::store::BASE_FILE_COUNT.replace("$F", "1");
-            let plan: Vec<String> = conn
-                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
-                .query_map([], |r| r.get(3))?
-                .collect::<rusqlite::Result<_>>()?;
-            assert_eq!(plan, ["SCAN base USING COVERING INDEX base_parent"]);
         }
         Ok(())
     }

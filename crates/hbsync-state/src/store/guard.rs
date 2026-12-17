@@ -106,8 +106,8 @@ impl ReadTx<'_> {
     /// - Gone there: the synced ones.
     ///
     /// One query, nothing read while nothing is dirty (no plan to judge): what is in Recently
-    /// deleted (its folders are picked from all of it: 3 MB read at 10,000 items), and what is
-    /// live below them (hardly ever any). Each node is taken once (one parent).
+    /// deleted (its folders are picked from all of it), and what is live below them (hardly
+    /// ever any). Each node is taken once (one parent).
     fn taken_files(&self) -> Result<(u64, u64)> {
         self.count2(&TAKEN_FILES)
     }
@@ -233,18 +233,21 @@ impl FolderTx<'_> {
 mod tests {
     use super::*;
 
+    /// The guard's count of a folder's base files reads the index `base_parent` alone: not
+    /// each row for its kind, through the index (filesync #595).
+    #[test]
+    fn the_base_file_count_reads_the_index_alone() -> Result<()> {
+        let plan = crate::migrations::plan(BASE_FILE_COUNT)?;
+        assert_eq!(plan, ["SCAN base USING COVERING INDEX base_parent"]);
+        Ok(())
+    }
+
     /// What the guard reads of a removal's files at every sync begins with whether anything is
     /// dirty, then with what is removed: not with every live node of the account (filesync
     /// #595), and with nothing while nothing is dirty.
     #[test]
     fn the_files_taken_along_are_read_from_what_is_removed() -> Result<()> {
-        let mut conn = rusqlite::Connection::open_in_memory()?;
-        crate::migrations::apply(&mut conn)?;
-        let sql = TAKEN_FILES.replace("$F", "1");
-        let plan: Vec<String> = conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
-            .query_map([], |r| r.get(3))?
-            .collect::<rusqlite::Result<_>>()?;
+        let plan = crate::migrations::plan(&TAKEN_FILES)?;
         let at = |step: &str| plan.iter().position(|p| p.starts_with(step));
         let (dirty, removed, live) = (
             at("SEARCH dirty USING PRIMARY KEY (folder=?)"),

@@ -56,8 +56,8 @@ impl ReadTx<'_> {
     }
 
     /// Number of file (not folder) nodes in the base; the mass-delete guard's denominator.
-    /// A scan of the index `base_parent` (every folder's entries, some 20 bytes each; not the
-    /// rows: [`BASE_FILE_COUNT`]), which a read keeps for the connection (`FileCount`): used
+    /// A scan of the index `base_parent` (every folder's entries, not the rows:
+    /// [`BASE_FILE_COUNT`]), which a read keeps for the connection (`FileCount`): used
     /// again while no other connection committed and this one wrote no base row. A write
     /// counts afresh.
     pub fn base_file_count(&self) -> Result<u64> {

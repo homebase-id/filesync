@@ -1835,7 +1835,9 @@ fn a_new_db_opened_at_once_is_created_once() -> R {
             .into_iter()
             .try_for_each(|o| o.join().expect("no panic"))
     })?;
-    assert_eq!(StateDb::open(&path)?.schema_version()?, 30);
+    // At this client's version, as any new DB.
+    let version = StateDb::open_in_memory()?.schema_version()?;
+    assert_eq!(StateDb::open(&path)?.schema_version()?, version);
     Ok(())
 }
 
