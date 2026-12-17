@@ -5,25 +5,20 @@
 //! records in both the old and the new folder.
 //!
 //! The journal is read with `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`, which doesn't need
-//! administrator rights (Windows 10 1709+), through a handle to the sync root: the journal is
-//! the volume's whatever folder the handle is on, so every change on the volume comes back,
-//! at any depth and outside the root too, without file names (none are read here). Not
-//! through the volume's device (`\\.\C:`): a program that isn't elevated may open that only
-//! without access, and the journal's controls refuse such a handle (`ERROR_INVALID_FUNCTION`),
-//! which left every installed Drive without a journal (filesync #604; **[verified]** on
-//! Windows 10 19045, unelevated: a folder's handle takes the query and the read, opened with
-//! no access too). CI's runners are administrators: they don't show the difference.
+//! administrator rights (Windows 10 1709+), through a handle to the sync root: any handle on
+//! a volume reaches the volume's whole journal. Not through the volume's device (`\\.\C:`):
+//! unelevated, that opens only without access, and the journal's controls refuse such a
+//! handle (`ERROR_INVALID_FUNCTION`; filesync #604, **[verified]** on Windows 10 19045, where
+//! a folder's handle opened with no access takes both). CI's runners are administrators and
+//! don't show the difference.
 
-use std::fs::{File, OpenOptions};
+use std::collections::HashSet;
+use std::fs::File;
 use std::io;
-use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE,
-};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, READ_USN_JOURNAL_DATA_V1,
@@ -41,7 +36,9 @@ const ERROR_JOURNAL_ENTRY_DELETED: i32 = 1181;
 
 #[derive(Debug)]
 pub(crate) struct UsnJournal {
-    volume: File,
+    /// The sync root, open with no access: the way to its volume's journal. It shares
+    /// everything, as the watcher's handle on the root does.
+    root: File,
     /// `VolumeSerialNumber` as in [`FileId::volume`].
     volume_serial: u64,
 }
@@ -49,15 +46,8 @@ pub(crate) struct UsnJournal {
 impl UsnJournal {
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
         let volume_serial = crate::stat(root)?.file_id.volume;
-        // The root itself, as a folder is opened, with no access asked: it is only the way to
-        // its volume's journal, and is renamed or deleted as if not open.
-        let volume = OpenOptions::new()
-            .access_mode(0)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(root)?;
         let journal = UsnJournal {
-            volume,
+            root: crate::meta::open_attributes_with(root, 0)?,
             volume_serial,
         };
         journal.query().map_err(|e| match e {
@@ -73,7 +63,7 @@ impl UsnJournal {
         // SAFETY: out buffer is a POD struct with its size; no overlapped I/O.
         let ok = unsafe {
             DeviceIoControl(
-                self.volume.as_raw_handle(),
+                self.root.as_raw_handle(),
                 FSCTL_QUERY_USN_JOURNAL,
                 std::ptr::null(),
                 0,
@@ -124,7 +114,7 @@ impl ChangeJournal for UsnJournal {
             // SAFETY: in/out buffers with their sizes; no overlapped I/O.
             let ok = unsafe {
                 DeviceIoControl(
-                    self.volume.as_raw_handle(),
+                    self.root.as_raw_handle(),
                     FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
                     (&raw const request).cast(),
                     size_of::<READ_USN_JOURNAL_DATA_V1>() as u32,
@@ -147,7 +137,10 @@ impl ChangeJournal for UsnJournal {
             }
             start = next;
         }
-        touched.dedup();
+        // Each folder once: the read is of the whole volume, which names the same few over
+        // and over, and each costs whoever resolves it a lookup.
+        let mut seen = HashSet::new();
+        touched.retain(|t| seen.insert(t.clone()));
         Ok(JournalDelta {
             touched,
             rescan_all: false,
@@ -240,13 +233,10 @@ mod tests {
     /// (NTFS, ReFS), not getting it fails the test: these tests took any error for "no
     /// journal" and passed, on every run that wasn't an administrator's (#604).
     fn journal_of(root: &Path) -> Result<Option<UsnJournal>, Box<dyn std::error::Error>> {
-        match UsnJournal::open(root) {
-            Ok(journal) => Ok(Some(journal)),
-            Err(e) if crate::fskind::detect(root)?.supports_journal() => {
-                Err(format!("no USN journal on a file system that has one: {e}").into())
-            }
-            Err(_) => Ok(None),
+        if !crate::fskind::detect(root)?.supports_journal() {
+            return Ok(None);
         }
+        Ok(Some(UsnJournal::open(root)?))
     }
 
     #[test]
@@ -281,17 +271,15 @@ mod tests {
         let Some(mut journal) = journal_of(root)? else {
             return Ok(());
         };
-        fs::create_dir_all(root.join("from").join("deep"))?;
-        fs::create_dir(root.join("to"))?;
-        fs::write(root.join("from").join("deep").join("f.txt"), b"x")?;
+        let (from, to) = (root.join("from").join("deep"), root.join("to"));
+        fs::create_dir_all(&from)?;
+        fs::create_dir(&to)?;
+        fs::write(from.join("f.txt"), b"x")?;
         let cursor = journal.now()?;
-        fs::rename(
-            root.join("from").join("deep").join("f.txt"),
-            root.join("to").join("f.txt"),
-        )?;
+        fs::rename(from.join("f.txt"), to.join("f.txt"))?;
         let delta = journal.since(&cursor)?;
-        for folder in [root.join("from").join("deep"), root.join("to")] {
-            let id = crate::stat(&folder)?.file_id;
+        for folder in [&from, &to] {
+            let id = crate::stat(folder)?.file_id;
             assert!(
                 delta.touched.contains(&Touched::DirId(id)),
                 "{folder:?}: {:?}",
