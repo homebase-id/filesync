@@ -11,12 +11,17 @@
 //! handle (`ERROR_INVALID_FUNCTION`; filesync #604, **[verified]** on Windows 10 19045, where
 //! a folder's handle opened with no access takes both). CI's runners are administrators and
 //! don't show the difference.
+//!
+//! The handle is opened for each call and closed after it: a handle kept on a sync root would
+//! keep every folder above it from being renamed (the folder of shares, above a share's
+//! root). A root that is a link (a junction, a folder a volume is mounted at) has no journal
+//! here: its own handle is on the volume the link is on, its files on another's.
 
 use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -26,7 +31,7 @@ use windows_sys::Win32::System::Ioctl::{
 };
 
 use super::{ChangeJournal, JournalDelta, JournalError, Touched};
-use crate::FileId;
+use crate::{EntryKind, FileId};
 
 // winerror.h
 const ERROR_INVALID_FUNCTION: i32 = 1;
@@ -36,19 +41,23 @@ const ERROR_JOURNAL_ENTRY_DELETED: i32 = 1181;
 
 #[derive(Debug)]
 pub(crate) struct UsnJournal {
-    /// The sync root, open with no access: the way to its volume's journal. It shares
-    /// everything, as the watcher's handle on the root does.
-    root: File,
+    /// The sync root: the way to its volume's journal ([`UsnJournal::volume`]).
+    root: PathBuf,
     /// `VolumeSerialNumber` as in [`FileId::volume`].
     volume_serial: u64,
 }
 
 impl UsnJournal {
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
-        let volume_serial = crate::stat(root)?.file_id.volume;
+        let meta = crate::stat(root)?;
+        if meta.kind != EntryKind::Dir {
+            return Err(io::Error::other(
+                "the root is a link: no journal read for it",
+            ));
+        }
         let journal = UsnJournal {
-            root: crate::meta::open_attributes_with(root, 0)?,
-            volume_serial,
+            root: root.to_path_buf(),
+            volume_serial: meta.file_id.volume,
         };
         journal.query().map_err(|e| match e {
             JournalError::Io(e) => e,
@@ -57,13 +66,19 @@ impl UsnJournal {
         Ok(journal)
     }
 
+    /// A handle for the journal's controls: the root's own, with no access asked, for one call.
+    fn volume(&self) -> Result<File, JournalError> {
+        crate::meta::open_attributes_with(&self.root, 0).map_err(JournalError::Io)
+    }
+
     fn query(&self) -> Result<USN_JOURNAL_DATA_V0, JournalError> {
+        let volume = self.volume()?;
         let mut data = USN_JOURNAL_DATA_V0::default();
         let mut returned = 0u32;
         // SAFETY: out buffer is a POD struct with its size; no overlapped I/O.
         let ok = unsafe {
             DeviceIoControl(
-                self.root.as_raw_handle(),
+                volume.as_raw_handle(),
                 FSCTL_QUERY_USN_JOURNAL,
                 std::ptr::null(),
                 0,
@@ -97,6 +112,10 @@ impl ChangeJournal for UsnJournal {
         }
         // Read up to the end as of now; later records belong to the next catch-up.
         let end = data.NextUsn;
+        let volume = self.volume()?;
+        // Each folder once, as the records are read: the read is of the whole volume, which
+        // names the same few over and over, and each costs whoever resolves it a lookup.
+        let mut seen = HashSet::new();
         let mut touched = Vec::new();
         let mut buf = vec![0u64; 64 * 1024 / 8];
         while start < end {
@@ -114,7 +133,7 @@ impl ChangeJournal for UsnJournal {
             // SAFETY: in/out buffers with their sizes; no overlapped I/O.
             let ok = unsafe {
                 DeviceIoControl(
-                    self.root.as_raw_handle(),
+                    volume.as_raw_handle(),
                     FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
                     (&raw const request).cast(),
                     size_of::<READ_USN_JOURNAL_DATA_V1>() as u32,
@@ -131,16 +150,12 @@ impl ChangeJournal for UsnJournal {
             let bytes =
                 unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), returned as usize) };
             let next = i64::from_le_bytes(field(bytes, 0)?);
-            parse_records(&bytes[8..], self.volume_serial, &mut touched)?;
+            parse_records(&bytes[8..], self.volume_serial, &mut seen, &mut touched)?;
             if next <= start {
                 break;
             }
             start = next;
         }
-        // Each folder once: the read is of the whole volume, which names the same few over
-        // and over, and each costs whoever resolves it a lookup.
-        let mut seen = HashSet::new();
-        touched.retain(|t| seen.insert(t.clone()));
         Ok(JournalDelta {
             touched,
             rescan_all: false,
@@ -170,6 +185,7 @@ fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], JournalErro
 fn parse_records(
     mut bytes: &[u8],
     volume: u64,
+    seen: &mut HashSet<FileId>,
     out: &mut Vec<Touched>,
 ) -> Result<(), JournalError> {
     while bytes.len() >= 8 {
@@ -196,14 +212,14 @@ fn parse_records(
                 )));
             }
         };
-        out.push(Touched::DirId(FileId {
-            volume,
-            file: parent,
-        }));
-        if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            // A folder's own record (created, renamed): rescan it too, in case it's the root of
-            // something we only know by id.
-            out.push(Touched::DirId(FileId { volume, file }));
+        // A folder's own record (created, renamed): rescan it too, in case it's the root of
+        // something we only know by id.
+        let own = (attrs & FILE_ATTRIBUTE_DIRECTORY != 0).then_some(file);
+        for file in [Some(parent), own].into_iter().flatten() {
+            let id = FileId { volume, file };
+            if seen.insert(id) {
+                out.push(Touched::DirId(id));
+            }
         }
         bytes = &bytes[len..];
     }
@@ -229,14 +245,20 @@ mod tests {
 
     type R = Result<(), Box<dyn std::error::Error>>;
 
-    /// The journal for `root`; none where its file system has none (FAT). Where it has one
-    /// (NTFS, ReFS), not getting it fails the test: these tests took any error for "no
-    /// journal" and passed, on every run that wasn't an administrator's (#604).
+    /// The journal for `root`; none where its file system has none (FAT) or its volume's isn't
+    /// active (a new data volume). Not getting it for any other reason fails the test.
     fn journal_of(root: &Path) -> Result<Option<UsnJournal>, Box<dyn std::error::Error>> {
         if !crate::fskind::detect(root)?.supports_journal() {
             return Ok(None);
         }
-        Ok(Some(UsnJournal::open(root)?))
+        let not_active = format!("os error {ERROR_JOURNAL_NOT_ACTIVE}");
+        match UsnJournal::open(root) {
+            Err(e) if e.to_string().contains(&not_active) => {
+                eprintln!("no active USN journal: {e}");
+                Ok(None)
+            }
+            opened => Ok(Some(opened?)),
+        }
     }
 
     #[test]

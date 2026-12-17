@@ -14,7 +14,7 @@ mod fsevents;
 mod usn;
 
 /// Where a journal says a change happened.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Touched {
     /// An absolute folder path whose direct contents changed.
     Dir(PathBuf),
