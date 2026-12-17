@@ -86,6 +86,9 @@ Read these first:
   against odin-js), and what it does and doesn't protect.
 - `docs/spec/file-browser.md`: the guide for the file browser (chat-kmp's Filesync mini-app),
   which lists and opens the drive's files on demand: how it reads and writes what we sync.
+- `docs/other-programs.md`: what virus scanners and proxies on a user's computer were seen to
+  do (ESET's HTTPS scanning holds short HTTP bodies back, on loopback too: a test's stalled
+  body declares 128 KiB or more), and what an intercepted HTTPS connection would look like.
 
 The over-arching goal: be mindful of resources and leave Dropbox in the dust. CPU, memory, disk
 writes, network bytes and requests, and the cost of sitting idle all count. Sacrifices in features or
