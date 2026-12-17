@@ -374,6 +374,15 @@ fn regression_hostile_a_new_file_waits_for_the_place_a_refused_download_holds() 
     each_seed([5540, 2847562043, 9182736974], hostile_seed).map(drop)
 }
 
+/// Seed 1938 (the first deep run on Windows, 2026-12-17, filesync #600): a device's download
+/// of the writer's bytes is refused, so its copy stays at `loop/c.txt`, and another device's
+/// new `loop/C.TXT` waits for that place where the folder's names ignore case (NTFS, APFS).
+/// The test compared the two places by their spelling, and counted the waiting file as lost.
+#[test]
+fn regression_hostile_a_new_file_waits_for_a_refused_place_spelled_in_another_case() -> R {
+    hostile_seed(1938).map(drop)
+}
+
 /// One seed of [`randomized_hostile_writer`]: what the writer did.
 fn hostile_seed(seed: u64) -> Res<Hostile> {
     let server = server();
@@ -438,10 +447,19 @@ fn hostile_seed(seed: u64) -> Res<Hostile> {
             }
         }
         for c in [a, b] {
+            // Places compared as the folder compares names, as the engine does for what waits
+            // (`take_refused`): where case doesn't tell names apart, a new `C.TXT` waits for
+            // the place a refused `c.txt` holds.
+            let caseless = c.engine.config().folder.case_insensitive;
+            let key = |path: &str| match caseless {
+                true => name_key(path),
+                false => path.to_owned(),
+            };
             for (path, bytes) in c.entries("") {
+                let path = key(&path);
                 // As the client's entries show a path (a backslash in a name as a slash).
                 let under = |d: &String| {
-                    let d = d.replace('\\', "/");
+                    let d = key(&d.replace('\\', "/"));
                     !d.is_empty() && (path == d || path.starts_with(&format!("{d}/")))
                 };
                 if did.disturbed_at.iter().chain(&did.held_at).any(under) {
