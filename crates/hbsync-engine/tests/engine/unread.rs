@@ -97,6 +97,29 @@ fn a_file_something_waits_for_that_cant_be_read_is_marked_so() -> R {
     Ok(())
 }
 
+/// A large file written a moment ago isn't read by the sync: the observer's look reads it
+/// once it is quiet, and a read now would be of a file still being written, at every sync.
+#[test]
+fn a_large_file_written_a_moment_ago_is_not_read_by_the_sync() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("big.bin", "v1")?;
+    a.sync()?;
+    let size = hbsync_local::Settle::default().from_size as usize;
+    a.write("big.bin", vec![7u8; size])?;
+    // Left unhashed by a scan (as the observer leaves one being written), and readable.
+    let Some(held) = Held::hold(&a.root.join("big.bin"))? else {
+        return Ok(());
+    };
+    a.engine.scan_local()?;
+    drop(held);
+    let report = a.engine.sync(DATE, true)?;
+    assert!(report.unread.is_empty(), "it says nothing: {report:?}");
+    assert_eq!((report.ops_done, report.pending), (0, 1), "{report:?}");
+    assert_eq!(a.remote.faults().upload_bytes, 2, "not read, not sent");
+    Ok(())
+}
+
 /// A file changed since the scan that couldn't read it isn't read by the sync (the scan its
 /// change brings reads it), and says nothing.
 #[test]

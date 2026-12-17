@@ -19,6 +19,7 @@
 //! wakes) until the next thing time alone changes ([`Schedule::next_wake`]), so an idle folder
 //! with a watcher wakes only every [`WAIT_AT_MOST`](crate::sync::WAIT_AT_MOST).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -507,8 +508,10 @@ pub struct Runner {
     told: report::Told,
     /// Stale skips sync after sync: one that keeps coming back is told after all.
     stalled: report::Stalled,
+    /// The files the last sync that ran through tried to read and couldn't.
+    unread: HashSet<NodeId>,
     /// What scans skipped and told, each once ([`report::scan_notes`]).
-    scan_told: std::collections::HashSet<u64>,
+    scan_told: HashSet<u64>,
     /// The version of the ignore rules last told about (a hash of their fingerprint; 0: rules
     /// that can't be used, [`Runner::tell_rules_failing`]), and the note told for their lines
     /// that aren't valid rules, if any ([`report::rules_note`]).
@@ -642,6 +645,7 @@ impl Runner {
             held,
             told: Default::default(),
             stalled: Default::default(),
+            unread: HashSet::new(),
             scan_told: Default::default(),
             rules_told: None,
             retry_refused: false,
@@ -1419,7 +1423,14 @@ impl Runner {
                     };
                     schedule.synced(Instant::now(), outcome);
                     if !report.stopped {
-                        schedule.unread(Instant::now(), !report.unread.is_empty());
+                        let now: HashSet<NodeId> = report.unread.iter().map(|u| u.node).collect();
+                        let unread = match now.is_empty() {
+                            true => schedule::Unread::None,
+                            false if now.is_subset(&self.unread) => schedule::Unread::Same,
+                            false => schedule::Unread::New,
+                        };
+                        self.unread = now;
+                        schedule.unread(Instant::now(), unread);
                     }
                     match self.record(&mut p.engine, &report, took) {
                         Err(e) if self.ends_for(e.unusable()) => return Err(e.into()),

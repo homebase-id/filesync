@@ -46,6 +46,9 @@ pub(crate) struct Ledger {
     /// The first operation that moved, renamed or deleted a folder a file not hashed yet is
     /// in (sync semantics §6.3).
     moved_waiting: Option<String>,
+    /// The first plan that didn't name the files here not hashed yet as they are
+    /// (`Plan::unhashed`: the engine reads those, and tells the ones it can't).
+    unhashed_unnamed: Option<String>,
     /// The first folder a plan removed after something in it (node schema, Recently deleted:
     /// what a folder's delete takes along is removed no earlier than the folder).
     removed_after_contents: Option<String>,
@@ -932,6 +935,10 @@ impl Sim {
         if let Some(what) = &ledger.moved_waiting {
             return Err(what.clone());
         }
+        // Every plan named the files not hashed yet.
+        if let Some(what) = &ledger.unhashed_unnamed {
+            return Err(what.clone());
+        }
         // No folder wrote outside its part of the drive.
         if let Some(op) = &ledger.scope_breach {
             return Err(format!(
@@ -1330,6 +1337,9 @@ pub(crate) struct PlanSeen<'a> {
     pub(crate) filter: &'a Filter,
     /// The files here not hashed yet.
     pub(crate) unhashed: &'a HashSet<NodeId>,
+    /// Those the plan names (`Plan::unhashed`), and of them those it says something else
+    /// waits for (`Plan::waiting`).
+    pub(crate) named: (&'a [NodeId], &'a [NodeId]),
     pub(crate) ops: &'a [Planned<'a>],
     pub(crate) held: &'a [Planned<'a>],
     pub(crate) all_ops: &'a dyn Debug,
@@ -1410,6 +1420,23 @@ impl Ledger {
             .collect();
         let old_of: HashMap<NodeId, NodeId> =
             detached.iter().map(|(old, new)| (*new, *old)).collect();
+        // Each plan names every file here not hashed yet, by the id the store knows it by (a
+        // detached one's old id), each once, and what something else waits for among them:
+        // the engine reads those it names, and tells the ones it can't (sync semantics §6.3).
+        first(&mut self.unhashed_unnamed, || {
+            let (named, waited) = seen.named;
+            let set: HashSet<NodeId> = named.iter().copied().collect();
+            let wrong = set != *unhashed
+                || set.len() != named.len()
+                || !waited.iter().all(|n| set.contains(n));
+            wrong.then(|| {
+                format!(
+                    "{}: the plan names {named:?} as not hashed yet ({waited:?} waited for), \
+                     of {unhashed:?}",
+                    seen.client
+                )
+            })
+        });
         // No plan touches a file here not hashed yet, or moves, renames or deletes what holds
         // it, on any side.
         first(&mut self.moved_waiting, || {

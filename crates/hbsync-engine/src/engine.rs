@@ -157,7 +157,7 @@ impl SyncReport {
     }
 
     /// Adds a later sync's report to this one: counts and lists add up, `held`, `pending`,
-    /// `left_aside` and `unfinished` are the later sync's.
+    /// `unread`, `left_aside` and `unfinished` are the later sync's.
     pub fn absorb(&mut self, later: SyncReport) {
         self.feed += later.feed;
         self.rounds += later.rounds;
@@ -174,7 +174,7 @@ impl SyncReport {
         self.moved_out.extend(later.moved_out);
         self.refused.extend(later.refused);
         self.waiting.extend(later.waiting);
-        self.unread.extend(later.unread);
+        self.unread = later.unread;
         self.left_aside = later.left_aside;
         self.unfinished = later.unfinished;
         self.not_before = crate::time::sooner(self.not_before, later.not_before);
@@ -1329,16 +1329,17 @@ impl Engine {
         // A file left to be hashed on send that isn't free to send (the drive has its node, or
         // something of its name: `view::file_content`) is read first, as one something waits
         // for: it is compared.
-        // Each of them, whether something else waits for it or only its own sync does.
-        let mut read = plan.unhashed.clone();
-        read.extend(self.db.read(|s| view::not_free(s, &plan.deferred))?);
-        // Read now, a file left to be hashed on send too.
-        if !read.is_empty() {
+        let mut asked = plan.waiting.clone();
+        asked.extend(self.db.read(|s| view::not_free(s, &plan.deferred))?);
+        // Read now, a file left to be hashed on send too; and each of the others not hashed
+        // yet, which only its own sync waits for.
+        if !(asked.is_empty() && plan.unhashed.is_empty()) {
             let now = ScanOptions {
                 hash_on_send: false,
                 ..self.scan_opts.clone()
             };
-            if self.waited.read(&mut self.db, root, &now, &read)? {
+            let unhashed = &plan.unhashed;
+            if (self.waited).read(&mut self.db, root, &now, &asked, unhashed)? {
                 plan = self.plan(dirty, opts)?;
             }
         }

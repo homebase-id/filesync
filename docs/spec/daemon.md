@@ -303,8 +303,9 @@ included (service managers restart it then).
   it left, where that has one (a write on its way to another identity's drive, a download's
   second look: sync semantics §8a). A sync that tried to read a file and couldn't (locked,
   unreadable: sync semantics §6.3) is followed by another on a clock of its own, as nothing
-  tells when such a file can be read: after 5 s, then twice as long each time up to an hour,
-  whatever the syncs between did, and from 5 s again once every file was read. After a failure it waits 5 s,
+  tells when such a file can be read: 5 s after a file is first among them, then twice as
+  long after each such try, up to an hour. A sync for another reason meanwhile reads them
+  too, and leaves that clock as it is. After a failure it waits 5 s,
   doubling to 5 min. When the socket connects again, a folder waiting for either goes at
   once.
 - **Announced changes** name their file (a minimal row, odin-core #1970): a file deleted for

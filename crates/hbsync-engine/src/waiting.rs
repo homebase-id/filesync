@@ -1,10 +1,11 @@
 //! The files here not hashed yet (sync semantics §6.3, [`crate::Plan::unhashed`]), as one
 //! folder's engine reads them again and tells them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use hbsync_local::{ScanOptions, rescan_entries};
+use hbsync_fileio::FileIoError;
+use hbsync_local::{ENTRIES_PER_FOLDER, ScanOptions, Settle, rescan_entries};
 use hbsync_platform::RelPath;
 use hbsync_state::{LocalRow, ReadTx, StateDb, StateError};
 use hbsync_types::NodeId;
@@ -67,20 +68,21 @@ impl Waited {
     /// A plan leaves the files here not hashed yet `unhashed` as they are (sync semantics
     /// §6.3): those unchanged since the scan that couldn't read them (locked, unreadable: one
     /// still changing is read by the scan its change brings) are read now, each once a sync
-    /// pass. True when that hashed one or found another change: the plan is to be made again.
-    /// Costs nothing where no file is left so; then a row and a stat a file, an open (or a
-    /// read) and a small write of each unchanged one, and, if that hashed or found a change,
-    /// one more plan.
+    /// pass. Of those nothing asks for (`asked`: what something waits for, or is compared),
+    /// not a large one written a moment ago: the observer's look reads it once quiet
+    /// ([`Settle`]), as it would have had it been left at a batch. True when that hashed one
+    /// or found another change: the plan is to be made again. Costs nothing where no file is
+    /// left so; then a row and a stat a file, an open (or a read) and a small write of each
+    /// unchanged one, and, if that hashed or found a change, one more plan.
     pub(crate) fn read(
         &mut self,
         db: &mut StateDb,
         root: &Path,
         scan_opts: &ScanOptions,
+        asked: &[NodeId],
         unhashed: &[NodeId],
     ) -> Result<bool, StateError> {
-        let fresh: Vec<NodeId> = unhashed
-            .iter()
-            .copied()
+        let fresh: Vec<NodeId> = (asked.iter().chain(unhashed).copied())
             .filter(|n| !self.read_once.contains_key(n))
             .collect();
         if fresh.is_empty() {
@@ -100,17 +102,36 @@ impl Waited {
         for node in fresh {
             self.read_once.insert(node, None);
         }
-        if unchanged.is_empty() {
-            return Ok(false);
+        let asked: HashSet<NodeId> = asked.iter().copied().collect();
+        let (mut as_asked, mut alone) = (Vec::new(), Vec::new());
+        for (path, (node, _)) in &unchanged {
+            match asked.contains(node) {
+                true => as_asked.push(path.clone()),
+                false => alone.push(path.clone()),
+            }
         }
-        let paths: Vec<RelPath> = unchanged.keys().cloned().collect();
-        let scan = rescan_entries(db, root, &[], &paths, scan_opts)?;
-        // A read that failed again marks its node dirty again and records nothing new:
-        // planned again only for a hash or another change found.
-        let again = scan.hashed > 0 || scan.dirty > scan.unhashed.len();
-        for (path, why) in scan.unhashed {
-            if let Some((node, shown)) = unchanged.remove(&path) {
-                self.read_once.insert(node, Some((shown.to_string(), why)));
+        let settling = ScanOptions {
+            settle: scan_opts.settle.or(Some(Settle::default())),
+            ..scan_opts.clone()
+        };
+        // One that changed as it was read is being written: its change's scan reads it.
+        let changing = FileIoError::ChangedWhileReading.to_string();
+        let mut again = false;
+        for (paths, opts) in [(as_asked, scan_opts), (alone, &settling)] {
+            // A few at a time: more of one folder would have the scan list all of it, and read
+            // every file there that is still to be hashed as it is sent.
+            for paths in paths.chunks(ENTRIES_PER_FOLDER) {
+                let scan = rescan_entries(db, root, &[], paths, opts)?;
+                // A read that failed again marks its node dirty again and records nothing
+                // new: planned again only for a hash or another change found.
+                again |= scan.hashed > 0 || scan.dirty > scan.unhashed.len();
+                for (path, why) in scan.unhashed {
+                    if let Some((node, shown)) = unchanged.remove(&path)
+                        && why != changing
+                    {
+                        self.read_once.insert(node, Some((shown.to_string(), why)));
+                    }
+                }
             }
         }
         Ok(again)

@@ -334,11 +334,14 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
    again at the next sync. So is a file nothing else waits for (a new or changed file that is
    locked or unreadable): its own sync waits for its hash, and each sync reads it once, told
    by name once that has failed for ten minutes (one an app held for a moment is read at the
-   next try, and never told). No event tells when such a file can be read (on Windows an app
+   next try, and never told; a new file is first tried by its upload, hashed as it is sent,
+   §3, and that failure is told as any failed operation). Not a large one written a moment
+   ago, which the observer's look reads once quiet (below), nor one that changed as it was
+   read: the scan its change brings reads it. No event tells when such a file can be read (on Windows an app
    letting go of a file it didn't change tells no one), so a sync that tried a file in vain,
-   waited for or not, is followed by another (daemon.md: after 5 s, then twice as long each
-   time up to an hour): a stat and an open of each such file each time, for as long as it
-   can't be read. A file that can
+   waited for or not, is followed by another (daemon.md: 5 s after a file is first among
+   them, then twice as long each time up to an hour): a stat and an open of each such file
+   each time, for as long as it can't be read. A file that can
    never be read keeps what waits for it waiting for as long. A large file being written (8 MiB or
    more, modified in the last 5 s, or changed while it was read) isn't read at every batch
    while the live watcher runs: it is left unhashed, and the observer looks again once it may

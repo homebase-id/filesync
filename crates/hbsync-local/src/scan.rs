@@ -368,7 +368,7 @@ pub fn rescan(
 }
 
 /// Past this many entries in one folder, [`rescan_entries`] lists the folder.
-const ENTRIES_PER_FOLDER: usize = 64;
+pub const ENTRIES_PER_FOLDER: usize = 64;
 
 /// Whether `path` is the root or a folder with a row: `Some` with the folder's file id (`None`
 /// for the root), else `None`.
