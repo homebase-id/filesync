@@ -5853,6 +5853,44 @@ fn a_folder_let_go_keeps_its_base_while_what_waits_has_its_below_it() {
     }
 }
 
+/// So it is with one left out for its name (§13): read-only, `f` synced in `b` and gone here,
+/// `b` let go since (renamed there to a name this device ignores, gone here); the drive has
+/// `f` at the top now, where `other` holds its name here. `f` is left out, out of the plan,
+/// and `b`'s base stays with it. Its name free, `f` comes down and `b` is forgotten.
+#[test]
+fn a_folder_let_go_keeps_its_base_while_what_is_left_out_for_its_name_has_its_below_it() {
+    let [b, f, other] = ids(3)[..] else {
+        unreachable!()
+    };
+    for taken in [true, false] {
+        let mut w = World {
+            filter: ignoring("d\n"),
+            ..read_only()
+        };
+        w.synced(b, folder(ROOT, "b"))
+            .synced(f, file(b, "c.txt", "x"));
+        w.local(b, None)
+            .local(f, None)
+            .remote(b, Some(folder(ROOT, "d")))
+            .remote(f, Some(file(ROOT, "c.txt", "x")));
+        if taken {
+            w.synced(other, file(ROOT, "c.txt", "y"));
+        }
+        let plan = w.plan();
+        assert!(!plan.writes_drive(), "{taken}: {:?}", plan.ops);
+        let kinds: Vec<_> = plan.ops.iter().map(|op| (op.kind(), op.node())).collect();
+        match taken {
+            true => {
+                assert!(kinds.is_empty(), "{kinds:?}");
+                assert_eq!(plan.conflicts, [Conflict::NameTaken { node: f }]);
+                // Planned again while it is left out: the folder isn't told done.
+                assert!(!plan.clean.contains(&b), "{:?}", plan.clean);
+            }
+            false => assert_eq!(kinds, [("LocalDownload", f), ("Forget", b)]),
+        }
+    }
+}
+
 /// A tree let go whole is forgotten in one plan, every level of it: nothing below it is out
 /// of the plan.
 #[test]

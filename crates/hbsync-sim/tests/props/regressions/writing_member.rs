@@ -575,6 +575,7 @@ fn a_delete_stands_though_the_files_folder_is_shared_since() {
 fn a_folder_let_go_keeps_its_base_for_a_file_left_out_for_its_name() {
     let mut sim = owned(&["a", "b", "b/a"]);
     sim.hold_member_writes(true);
+    let folder = sim.item(2, "b").expect("b");
     let file = sim.item(2, "b/a").expect("b/a");
     rename(&mut sim, "b", "", 5);
     let node = sim.pick(2, file, false).expect("its pick");
@@ -593,10 +594,17 @@ fn a_folder_let_go_keeps_its_base_for_a_file_left_out_for_its_name() {
         "left out, and `d` kept here"
     );
     assert_eq!(sim.local_hash(2, file), None);
+    assert!(sim.planned(2).is_empty(), "{:?}", sim.planned(2));
+    assert!(
+        sim.base_tags(2, folder).is_some(),
+        "the folder's base stays"
+    );
+    assert!(sim.base_tags(2, file).is_some(), "with the file's below it");
     move_on(&mut sim, 0, "a", "", 3);
     settle(&mut sim);
     assert_eq!(sim.local_paths(2), ["a", "c.txt", "d"]);
     assert_eq!(sim.local_hash(2, file), sim.drive_hash(file));
+    assert!(sim.base_tags(2, folder).is_none(), "forgotten");
 }
 
 /// The member makes a folder in a folder shared for editing and moves a file of that folder
