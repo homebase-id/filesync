@@ -832,7 +832,7 @@ impl<'a> Executor<'a> {
                         ..
                     },
                     Job::Meta { meta, target, .. },
-                    JobResult::Written(written),
+                    JobResult::Written(written, _),
                 ) => {
                     ops.push((p.op, p.attempts, p.gone));
                     landed.push(remote::answer(&meta, hash, target.as_ref(), written, true));

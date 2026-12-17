@@ -57,7 +57,7 @@ fn transfers_run_in_parallel() -> R {
         },
         jobs,
         |_, r| {
-            if matches!(r, JobResult::Written(_)) {
+            if matches!(r, JobResult::Written(..)) {
                 ok += 1;
             }
         },
@@ -97,7 +97,7 @@ fn only_a_few_large_files_at_once() -> R {
         },
         jobs,
         |job, r| {
-            assert!(matches!(r, JobResult::Written(_)));
+            assert!(matches!(r, JobResult::Written(..)));
             done.push((job.size(), start.elapsed()));
         },
     );
@@ -404,7 +404,7 @@ fn an_upload_hashed_on_send_is_looked_at_after_its_last_byte() -> R {
     run_jobs(&remote, TransferConfig::default(), vec![job], |_, r| {
         results.push(r)
     });
-    let [JobResult::Written(w)] = &results[..] else {
+    let [JobResult::Written(w, _)] = &results[..] else {
         return Err(format!("{results:?}").into());
     };
     assert_eq!(

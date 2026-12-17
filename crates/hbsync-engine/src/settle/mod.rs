@@ -27,9 +27,20 @@ pub(crate) struct Settle<'a> {
     /// takes the base there as unmoved (the plan's next operation on a node follows its earlier
     /// one; only another engine, the feed or recovery moves it otherwise).
     pub(crate) ours: Option<RemoteRef>,
-    /// An upload hashed on send sent the item's bytes, of this hash, while it showed this
-    /// fingerprint: its row takes the hash if it still shows it ([`FolderTx::sent_hash`]).
-    pub(crate) sent: Option<(Fingerprint, ContentHash)>,
+    /// An upload hashed on send sent the item's bytes ([`FolderTx::sent_hash`]).
+    pub(crate) sent: Option<Sent>,
+}
+
+/// What an upload hashed on send sent of an item.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sent {
+    /// The fingerprint the item's row had as it was planned: its row takes the hash if it
+    /// still shows it.
+    pub(crate) seen: Fingerprint,
+    /// The file's own fingerprint once all its bytes were read (the same bytes as `seen`:
+    /// its change time may be another), which the row takes with the hash.
+    pub(crate) read: Fingerprint,
+    pub(crate) hash: ContentHash,
 }
 
 impl<'a> Settle<'a> {
@@ -188,8 +199,8 @@ pub(crate) fn settle_with(
 ) -> Result<Option<RemoteRef>, StateError> {
     let node = how.node;
     // First: the local side below reads the item with the hash it sent.
-    if let Some((seen, hash)) = &how.sent
-        && !s.sent_hash(node, seen, *hash)?
+    if let Some(sent) = &how.sent
+        && !s.sent_hash(node, &sent.seen, &sent.read, sent.hash)?
     {
         // Changed since it was sent: read before it is planned again.
         s.mark_dirty(node)?;

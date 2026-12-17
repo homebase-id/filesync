@@ -68,7 +68,32 @@ impl Fingerprint {
     pub fn same_after_rename(&self, meta: &LocalMeta) -> bool {
         self.size == meta.size && self.mtime_ns == meta.mtime_ns
     }
+
+    /// Whether `meta` shows the same file with the bytes this fingerprint was taken of: size,
+    /// mtime and file id agree. Not its change time, which moves without the bytes (a tag, an
+    /// attribute).
+    pub fn same_bytes(&self, meta: &LocalMeta) -> bool {
+        self.same_after_rename(meta) && self.file_id == meta.file_id
+    }
+
+    /// Whether `meta`, the file's own, shows the file as this fingerprint was taken of it:
+    /// [`Fingerprint::same_bytes`], and the same change time where that tells of more
+    /// ([`CHANGE_TIME_TELLS`]).
+    pub fn unchanged(&self, meta: &LocalMeta) -> bool {
+        self.same_bytes(meta) && (!CHANGE_TIME_TELLS || self.ctime_ns == meta.ctime_ns)
+    }
 }
+
+/// Whether a file's change time, moved alone since a fingerprint was taken, is to be taken for
+/// a change of the file before its bytes are used. Where it tells of a tag set since (macOS,
+/// Linux), which is read first. Not on Windows: nothing synced there moves it alone (no tags,
+/// no executable bit), and a fingerprint taken from a folder's listing may hold another change
+/// time than the file's own to begin with. NTFS keeps a copy of a file's times in each folder
+/// it is in, and a change made under another of its names (a hard link elsewhere) reaches
+/// that copy only when the file is next opened under this one (seen on Windows 10 with
+/// `hb-ntfs-lag.ps1`, filesync #586). Told as a change there, such a file is never hashed
+/// and never sent.
+pub const CHANGE_TIME_TELLS: bool = crate::tags::CAN_TAG;
 
 /// Whether a device on `os` holds the executable bit of a file named `name`; where it doesn't,
 /// it keeps the drive's (sync semantics §1). Windows has none. On Linux a launcher's

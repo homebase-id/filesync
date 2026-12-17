@@ -88,3 +88,101 @@ fn a_new_file_with_a_name_the_drive_has_is_read_first() -> R {
     assert!(texts.iter().any(|t| t.ends_with("= b's")), "{texts:?}");
     Ok(())
 }
+
+/// Moves the change time of the file at `path` and nothing else: its read-only attribute set
+/// and taken off again.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn move_change_time(path: &std::path::Path) -> std::io::Result<()> {
+    // Past the clock's step, so the new time isn't the old one.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let mut permissions = fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions.clone())?;
+    permissions.set_readonly(false);
+    fs::set_permissions(path, permissions)
+}
+
+/// On Windows a file's change time alone tells nothing (`hbsync_platform::CHANGE_TIME_TELLS`),
+/// and the scan's may be its folder's lagging copy of it (filesync #586). A new file whose
+/// change time is another at its upload than at its scan, its bytes untouched, is sent all
+/// the same: thrown away as "changed since it was hashed", a file whose listing lags would
+/// never go up. Its row takes the file's own change time with the hash of what was sent, so
+/// no scan reads it again.
+#[cfg(windows)]
+#[test]
+fn a_change_time_that_moved_since_the_scan_doesnt_stop_the_upload() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("new.bin", "fresh")?;
+    a.engine.scan_local()?;
+    assert!(hashes(&mut a, "new.bin")?.1, "left to be hashed on send");
+    let path = a.root.join("new.bin");
+    let scanned = hbsync_platform::stat(&path)?;
+    move_change_time(&path)?;
+    let now = hbsync_platform::stat(&path)?;
+    assert_ne!(now.ctime_ns, scanned.ctime_ns, "the change time moved");
+    assert!(scanned.fingerprint().same_bytes(&now));
+
+    let report = a.engine.sync("2026-10-08", true)?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert_eq!((report.ops_done, report.pending), (1, 0), "{report:?}");
+    assert_eq!(a.remote.faults().uploads, 1);
+    let (hash, send_hash, _) = hashes(&mut a, "new.bin")?;
+    assert!(hash.is_some() && !send_hash);
+    let scan = a.engine.scan_local()?;
+    assert_eq!(
+        (scan.hashed, scan.dirty),
+        (0, 0),
+        "its row is the file's own"
+    );
+
+    let mut b = Client::new(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.read_text("new.bin")?, "fresh");
+    Ok(())
+}
+
+/// A synced file edited and hashed, then its change time moved again before its upload (on
+/// Windows): the edit goes up as hashed (the drive checks the bytes against it), not held
+/// back a round.
+#[cfg(windows)]
+#[test]
+fn an_edit_whose_change_time_moved_since_the_scan_goes_up() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("doc.txt", "v1")?;
+    a.sync()?;
+    a.write("doc.txt", "v2, edited")?;
+    a.engine.scan_local()?;
+    move_change_time(&a.root.join("doc.txt"))?;
+    let report = a.engine.sync("2026-10-08", true)?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert_eq!((report.ops_done, report.pending), (1, 0), "{report:?}");
+    let mut b = Client::new(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.read_text("doc.txt")?, "v2, edited");
+    Ok(())
+}
+
+/// Where a change time tells of a tag set since (macOS, Linux), a file whose change time
+/// moved between its scan and its upload is read again first, as ever: its upload waits a
+/// round.
+#[cfg(unix)]
+#[test]
+fn a_change_time_that_tells_of_tags_holds_the_upload_a_round() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("new.bin", "fresh")?;
+    a.engine.scan_local()?;
+    let path = a.root.join("new.bin");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    // Its mode set as it is: the change time moves, nothing else.
+    fs::set_permissions(&path, fs::metadata(&path)?.permissions())?;
+    let report = a.engine.sync("2026-10-08", true)?;
+    assert_eq!(report.skipped.len(), 1, "{report:?}");
+    assert_eq!(a.remote.faults().uploads, 0);
+    a.sync()?;
+    assert_eq!(a.remote.faults().uploads, 1);
+    Ok(())
+}
