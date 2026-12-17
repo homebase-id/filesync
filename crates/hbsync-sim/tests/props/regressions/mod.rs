@@ -39,6 +39,15 @@ fn add_to(sim: &mut Sim, c: usize, folder: &str, name: usize) {
     sim.run(&[act(c, Action::CreateFile { parent, name })]);
 }
 
+/// Client `c`'s sync: planned and run till its plan is done (what waits is left for the
+/// next).
+fn sync(sim: &mut Sim, c: usize) {
+    sim.run(&[Event::Plan { client: c }]);
+    while !sim.planned(c).is_empty() {
+        sim.run(&[Event::Step { client: c }]);
+    }
+}
+
 /// Lets every client settle, then checks the run: all the simulator's rules (convergence, no
 /// loss, no write to the drive from a client that only reads it).
 fn settle(sim: &mut Sim) {

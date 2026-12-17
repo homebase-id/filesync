@@ -4,7 +4,7 @@
 
 use hbsync_sim::{Action, Event, Sim};
 
-use super::{act, add_to, settle, share, top};
+use super::{act, add_to, settle, share, sync, top};
 
 /// The owner turns the share of `path` to editing (or back to reading).
 fn turn(sim: &mut Sim, path: &str) {
@@ -375,13 +375,9 @@ fn a_file_left_out_for_its_name_makes_no_conflict_copy_meanwhile() {
     assert_eq!(sim.local_hash(0, theirs), sim.drive_hash(theirs));
 }
 
-/// The member's sync: planned and run till its plan is done (what waits is left for the
-/// next).
+/// The member's sync ([`sync`]).
 fn sync_member(sim: &mut Sim) {
-    sim.run(&[Event::Plan { client: 2 }]);
-    while !sim.planned(2).is_empty() {
-        sim.run(&[Event::Step { client: 2 }]);
-    }
+    sync(sim, 2);
 }
 
 /// The sharer's server takes every write the member's server holds on its way, in order.
@@ -588,10 +584,7 @@ fn a_folder_let_go_keeps_its_base_for_a_file_left_out_for_its_name() {
     sim.run(&[act(2, Action::ToggleIgnore)]);
     deliver_all(&mut sim);
     assert_eq!(sim.server_paths(), ["a", "d"]);
-    sim.run(&[Event::Plan { client: 1 }]);
-    while !sim.planned(1).is_empty() {
-        sim.run(&[Event::Step { client: 1 }]);
-    }
+    sync(&mut sim, 1);
     assert_eq!(sim.server_paths(), ["a", "b", "b/a", "d"]);
     settle(&mut sim);
     assert_eq!(

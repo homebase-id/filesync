@@ -708,8 +708,9 @@ impl Sim {
                 }
             }
             // What the engine's plan leaves out, its base kept where it is: what waits, on
-            // the drive or here, and the orphans that wait.
-            let out_of_plan: BTreeSet<NodeId> = (waiting.iter().copied())
+            // the drive or here, the orphans that wait, and (below) what lost its name where
+            // none is renamed on the drive for it, with what is in it (`leave_out`).
+            let mut out_of_plan: BTreeSet<NodeId> = (waiting.iter().copied())
                 .chain(orphan_out.iter().copied())
                 .chain(aside.iter().copied())
                 .collect();
@@ -740,9 +741,6 @@ impl Sim {
                 .filter(|(_, s)| held.contains(&key(s)))
                 .map(|(n, _)| n)
                 .collect();
-            // What lost its name where none is renamed on the drive for it, left out of the
-            // engine's plan with what is in it (`leave_out`), its base kept where it is.
-            let mut lost_name: Vec<NodeId> = Vec::new();
             for n in newcomers {
                 if visible.contains(n) && !client.base.contains(n) {
                     return Err(format!(
@@ -752,7 +750,7 @@ impl Sim {
                 }
                 let blobs = (&ledger.blobs, &mut kept_here);
                 let left_out = set_aside(n, &mut visible, &mut synced, &mut base, blobs);
-                lost_name.extend(&left_out);
+                out_of_plan.extend(&left_out);
                 // Left out here: this client's tag changes of it aren't sent meanwhile.
                 waits_on.extend(left_out.into_iter().map(|n| (c, n)));
             }
@@ -801,7 +799,7 @@ impl Sim {
                 while let Some(n) = held.pop() {
                     let blobs = (&ledger.blobs, &mut kept_here);
                     for aside in set_aside(n, &mut visible, &mut synced, &mut base, blobs) {
-                        lost_name.push(aside);
+                        out_of_plan.insert(aside);
                         let Some((folder, name)) = place(&client.local, aside) else {
                             continue;
                         };
@@ -856,7 +854,7 @@ impl Sim {
             // a base is a tree). Forgotten once that one is planned again. (Not for one
             // below it that the drive refused: the engine plans those, and the folder with
             // them.)
-            for n in out_of_plan.into_iter().chain(lost_name) {
+            for n in out_of_plan {
                 if !client.base.contains(n) {
                     continue;
                 }
