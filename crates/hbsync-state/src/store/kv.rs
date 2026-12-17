@@ -126,12 +126,7 @@ impl FolderTx<'_> {
                 e.bytes as i64
             ])?;
         }
-        self.prep(
-            "DELETE FROM synced WHERE folder = $F AND id NOT IN \
-                 (SELECT id FROM synced WHERE folder = $F ORDER BY id DESC LIMIT ?1)",
-        )?
-        .execute([keep as i64])?;
-        Ok(())
+        self.keep_synced_after(0, keep)
     }
 
     /// Keeps only the newest `keep` of the folder's entries after the mark `after`

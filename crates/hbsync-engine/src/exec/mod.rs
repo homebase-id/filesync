@@ -59,8 +59,8 @@ pub struct ExecConfig {
     /// waits: the next request would most likely fail the same way.
     pub retry_pause: Duration,
     pub transfer: TransferConfig,
-    /// How far apart a run puts what it did on the recent list as it goes, at most
-    /// ([`Executor::tell`]).
+    /// How far apart a run puts what it did on the recent list ([`activity::TOLD_EVERY`];
+    /// none: as each is done).
     pub told_every: Duration,
     /// Tests only: where the run fails or stops as if it crashed (none without `testkit`).
     pub hooks: Hooks,
@@ -97,7 +97,11 @@ pub(crate) struct Executor<'a> {
     progress: Arc<Counters>,
     /// The transfers already in `progress`'s total.
     counted: HashSet<NodeId>,
-    /// When the run last put entries on the recent list, or began ([`Executor::tell`]).
+    /// What the run put on the recent list as it went ([`Executor::tell`]): how many of the
+    /// report's entries, after which mark in the list (none: nothing yet), and when it last
+    /// did, or began.
+    told: usize,
+    listed_after: Option<i64>,
     told_at: Instant,
     /// The transfer being recorded moved none of its bytes, the other side holding them: an
     /// upload that sent its header alone ([`Executor::prepare_upload`]), a download that set
@@ -247,6 +251,8 @@ impl<'a> Executor<'a> {
             stop: None,
             progress: Arc::default(),
             counted: HashSet::new(),
+            told: 0,
+            listed_after: None,
             told_at: Instant::now(),
             no_bytes: false,
             parents: HashMap::new(),
@@ -337,6 +343,7 @@ impl<'a> Executor<'a> {
     /// Runs a plan's operations, in order.
     pub(crate) fn run(mut self, ops: Vec<Op>) -> Result<ExecReport, StateError> {
         self.run_ops(ops)?;
+        self.list_grouped()?;
         self.report.on_their_way = self.on_their_way;
         Ok(self.report)
     }
@@ -456,34 +463,56 @@ impl<'a> Executor<'a> {
 
     /// Puts what the run did since it last told on the recent list, each entry by itself, for
     /// whoever looks while the run goes on: a round of a first upload takes hours (#589). No
-    /// more often than [`ExecConfig::told_every`], and not before the run is that old: one
-    /// small commit each time, none for a run that is over sooner. The run's newest
-    /// [`activity::LIVE`] are kept; at its end the engine puts the grouped ones in their
-    /// place.
+    /// more often than [`ExecConfig::told_every`]. The run's newest [`activity::LIVE`] are
+    /// kept, above what the list held before.
     fn tell(&mut self) -> Result<(), StateError> {
-        let new = &self.report.synced[self.report.told..];
+        let new = &self.report.synced[self.told..];
         if new.is_empty() || self.told_at.elapsed() < self.cfg.told_every {
             return Ok(());
         }
-        let after = self.report.listed_after;
-        // The newest of them, above all the list held before the run.
         let kept = &new[new.len().saturating_sub(activity::LIVE)..];
-        let after = self.db.write(|s| {
-            let after = match after {
-                Some(after) => after,
-                None => s.synced_mark()?,
-            };
+        let mark = self.listed_after;
+        let mark = self.db.write(|s| {
+            let mark = mark.map_or_else(|| s.synced_mark(), Ok)?;
+            // Room for them among the run's first: the list's own length is kept by taking
+            // its oldest off, which were there before the run.
+            s.folder()
+                .keep_synced_after(mark, activity::LIVE - kept.len())?;
             s.folder()
                 .add_synced(kept, activity::KEEP + activity::LIVE)?;
-            s.folder().keep_synced_after(after, activity::LIVE)?;
-            Ok(after)
+            Ok(mark)
         })?;
-        self.report.listed_after = Some(after);
+        self.listed_after = Some(mark);
         self.progress
             .listed
             .fetch_add(new.len() as u64, Ordering::Relaxed);
-        self.report.told = self.report.synced.len();
+        self.told = self.report.synced.len();
         self.told_at = Instant::now();
+        Ok(())
+    }
+
+    /// The run's entries taken together ([`activity::group`]), on the list in place of those
+    /// it put there as it went: those are left where they are the same (all of them there,
+    /// none grouped, none dropped).
+    fn list_grouped(&mut self) -> Result<(), StateError> {
+        let each = self.report.synced.len();
+        let synced = std::mem::take(&mut self.report.synced);
+        let synced = activity::group(synced, activity::GROUP_OVER);
+        let mark = self.listed_after;
+        let as_listed =
+            mark.is_some() && self.told == each && synced.len() == each && each <= activity::LIVE;
+        if !as_listed {
+            self.db.write(|s| {
+                if let Some(mark) = mark {
+                    s.folder().keep_synced_after(mark, 0)?;
+                }
+                s.folder().add_synced(&synced, activity::KEEP)
+            })?;
+            self.progress
+                .listed
+                .fetch_add(synced.len() as u64, Ordering::Relaxed);
+        }
+        self.report.synced = synced;
         Ok(())
     }
 
@@ -819,7 +848,8 @@ impl<'a> Executor<'a> {
             transfer,
             Some(&progress.bytes_done),
             halt.as_deref(),
-            Some(self.cfg.told_every),
+            // (None: every result is told as it comes.)
+            Some(self.cfg.told_every).filter(|every| !every.is_zero()),
             jobs,
             |ran| {
                 if first_error.is_some() {
@@ -827,10 +857,7 @@ impl<'a> Executor<'a> {
                 }
                 // With none, when nothing finished for a while: what did before isn't left
                 // untold for as long as a large file takes.
-                let committed = match ran.is_empty() {
-                    true => Ok(()),
-                    false => self.commit_ran(ran, &mut pending),
-                };
+                let committed = self.commit_ran(ran, &mut pending);
                 if let Err(e) = committed.and_then(|()| self.tell()) {
                     first_error = Some(e);
                 }

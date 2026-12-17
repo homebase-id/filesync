@@ -1499,22 +1499,7 @@ impl Engine {
         report.skipped.extend(exec.skipped);
         report.failed.extend(exec.failed);
         report.not_before = crate::time::sooner(report.not_before, exec.not_before);
-        // Grouped, in place of the entries the run put on the list as it went: those are left
-        // where they are the same (all of them there, none grouped, none dropped).
-        let each = exec.synced.len();
-        let synced = activity::group(exec.synced, activity::GROUP_OVER);
-        let as_listed = exec.told == each && synced.len() == each && each <= activity::LIVE;
-        if !as_listed {
-            self.db.write(|s| {
-                if let Some(after) = exec.listed_after {
-                    s.folder().keep_synced_after(after, 0)?;
-                }
-                s.folder().add_synced(&synced, activity::KEEP)
-            })?;
-            let added = synced.len() as u64;
-            self.progress.listed.fetch_add(added, Ordering::Relaxed);
-        }
-        report.synced.extend(synced);
+        report.synced.extend(exec.synced);
         if !exec.rescan.is_empty() {
             // (Not one end of a move: the observer's pass sees both, and is asked. Those
             // left for it already aren't read again meanwhile.)

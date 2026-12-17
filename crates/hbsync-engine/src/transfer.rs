@@ -305,7 +305,8 @@ pub fn run_jobs(
 /// drive said it is full ([`InRun::HoldUploads`]), the uploads not started are dropped. `commit` is given every job that
 /// finished since the last call, each with its result (removals answered by one request
 /// together, to record in one go); with none when nothing finished for `every`, for what the
-/// caller does as time passes (one wake-up each time, while jobs run). A small download's file may not be durable yet: the
+/// caller does as time passes (one wake-up each time, while jobs run). A small download's
+/// file may not be durable yet: the
 /// caller makes it so before putting it in place (`hbsync_fileio::sync_completed`). The bytes
 /// moved are added to `moved`.
 pub(crate) fn run_jobs_while(
@@ -402,16 +403,14 @@ pub(crate) fn run_jobs_while(
         // Everything that finished meanwhile, committed together (downloads share one
         // barrier for their bytes).
         loop {
-            let mut ran = match every {
-                Some(every) => match rx.recv_timeout(every) {
-                    Ok(ran) => ran,
-                    Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                },
-                None => match rx.recv() {
-                    Ok(ran) => ran,
-                    Err(_) => break,
-                },
+            let ran = match every {
+                Some(every) => rx.recv_timeout(every),
+                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            let mut ran = match ran {
+                Ok(ran) => ran,
+                Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
             ran.extend(rx.try_iter().flatten());
             if !commit(ran)

@@ -1145,15 +1145,47 @@ fn a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher() -> R {
     )
 }
 
+/// The files the DB holds as synced, and the recent list's entries (path, files), newest first.
+type Listed = (u64, Vec<(String, u64)>);
+
+/// [`Listed`] after each commit of a sync of `a`, read through a second connection.
+fn listed_at_each_commit(a: &mut Client) -> common::Res<Vec<Listed>> {
+    use hbsync_state::testkit::{Commit, Hook, on_commit};
+
+    let seen: Arc<Mutex<Vec<Listed>>> = Arc::default();
+    // Opened before the hook is set: its own commits aren't hooked.
+    let reader = Mutex::new(StateDb::open(&a.db_path())?);
+    let hook = {
+        let seen = Arc::clone(&seen);
+        Hook(Arc::new(move |at| {
+            if at != Commit::After {
+                return;
+            }
+            let now = (reader.lock().expect("reader"))
+                .read(|s| {
+                    let listed = s.recent_synced(1000)?;
+                    let listed = listed.into_iter().map(|e| (e.path, e.files)).collect();
+                    Ok((s.base_file_count()?, listed))
+                })
+                .expect("a read");
+            seen.lock().expect("seen").push(now);
+        }))
+    };
+    on_commit(&a.db_path(), Some(hook));
+    a.restart()?;
+    let report = a.sync();
+    on_commit(&a.db_path(), None);
+    report?;
+    let seen = seen.lock().map_err(|_| "poisoned")?.clone();
+    Ok(seen)
+}
+
 /// What a sync has done is in the recent list while its round still runs (#589): a round takes
 /// up to 20,000 items, hours of a first upload, and the list said nothing till it ended. Each
 /// file by itself as it finishes; at the round's end the grouped entry in their place, as
 /// before, what was listed earlier kept.
 #[test]
 fn what_is_synced_is_listed_while_the_round_runs() -> R {
-    use hbsync_state::testkit::{Commit, Hook, on_commit};
-    use hbsync_types::activity::SyncedKind::Uploaded;
-
     let server = server();
     // One file at a time, 20 kB in about 70 ms: each finishes by itself.
     let mut a = Client::with_config(&server, "a", |cfg| {
@@ -1168,38 +1200,7 @@ fn what_is_synced_is_listed_while_the_round_runs() -> R {
     for i in 0..12 {
         a.write(&format!("d/f{i}.bin"), vec![i; 20_000])?;
     }
-    // After each commit of the sync, through a second connection: the files the DB holds as
-    // synced, and the list.
-    type Seen = Vec<(u64, Vec<(String, u64)>)>;
-    let seen: Arc<Mutex<Seen>> = Arc::default();
-    let reader: Arc<Mutex<Option<StateDb>>> = Arc::default();
-    let hook = {
-        let (seen, reader) = (Arc::clone(&seen), Arc::clone(&reader));
-        Hook(Arc::new(move |at| {
-            if at != Commit::After {
-                return;
-            }
-            if let Some(db) = reader.lock().expect("reader").as_mut() {
-                let now = db
-                    .read(|s| {
-                        let listed = s.recent_synced(500)?;
-                        assert!(listed.iter().all(|e| e.kind == Uploaded), "{listed:?}");
-                        let listed = listed.into_iter().map(|e| (e.path, e.files)).collect();
-                        Ok((s.base_file_count()?, listed))
-                    })
-                    .expect("a read");
-                seen.lock().expect("seen").push(now);
-            }
-        }))
-    };
-    on_commit(&a.db_path(), Some(hook));
-    a.restart()?;
-    let db = StateDb::open(&a.db_path())?;
-    *reader.lock().map_err(|_| "poisoned")? = Some(db);
-    let report = a.sync();
-    on_commit(&a.db_path(), None);
-    report?;
-    let seen = seen.lock().map_err(|_| "poisoned")?.clone();
+    let seen = listed_at_each_commit(&mut a)?;
     // Never far behind what is synced (old.txt is in both counts).
     let behind = seen
         .iter()
@@ -1223,5 +1224,55 @@ fn what_is_synced_is_listed_while_the_round_runs() -> R {
     // At its end: the folder's one entry, as before.
     let end = seen.last().map(|(_, listed)| listed.clone());
     assert_eq!(end, Some(vec![("d".to_owned(), 12), old]), "{seen:?}");
+    Ok(())
+}
+
+/// A round that does more than the list shows of it as it goes keeps its newest there, and
+/// takes none of what the list held before off it: the list's length is kept at the round's
+/// end, as before.
+#[test]
+fn a_long_round_leaves_the_older_entries_on_the_list() -> R {
+    use hbsync_types::activity::{Synced, SyncedKind};
+
+    let server = server();
+    let mut a = Client::with_config(&server, "a", |cfg| {
+        cfg.exec.told_every = std::time::Duration::ZERO;
+    })?;
+    a.sync()?;
+    // A full list from earlier syncs.
+    let older: Vec<Synced> = (0..500)
+        .map(|i| Synced {
+            at: 1_700_000_000 + i,
+            kind: SyncedKind::Downloaded,
+            path: format!("older/{i}"),
+            files: 1,
+            bytes: 1,
+        })
+        .collect();
+    StateDb::open(&a.db_path())?.write(|s| s.folder().add_synced(&older, 500))?;
+    // 120 files, ten a folder: none are taken together.
+    for i in 0..120 {
+        a.write(&format!("n{}/f{i}.txt", i % 12), "new")?;
+    }
+    let seen = listed_at_each_commit(&mut a)?;
+    let counts = |listed: &[(String, u64)]| {
+        let older = listed
+            .iter()
+            .filter(|(p, _)| p.starts_with("older/"))
+            .count();
+        (listed.len() - older, older)
+    };
+    let most = seen.iter().map(|(_, listed)| counts(listed).0).max();
+    assert!(most > Some(0), "nothing listed: {seen:?}");
+    for (_, listed) in &seen[..seen.len() - 1] {
+        let (new, older) = counts(listed);
+        // As it goes: its newest 50, all the older ones.
+        if new <= 50 {
+            assert_eq!(older, 500, "{new} new");
+        }
+    }
+    // At its end: all it did, and the list as long as it is kept.
+    let end = seen.last().map(|(_, listed)| counts(listed));
+    assert_eq!(end, Some((120, 380)));
     Ok(())
 }

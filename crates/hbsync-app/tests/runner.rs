@@ -829,9 +829,7 @@ fn an_answer_during_a_sync_that_holds_more_covers_what_was_shown() -> R {
     let server = server();
     let dir = tempfile::tempdir()?;
     let root = set_up(&dir.path().canonicalize()?.join("sync"))?;
-    let mut cfg = RunnerConfig::new(&root, &db_of(&root), &"test.example".into(), "a");
-    cfg.tweak = Some(|c| c.exec.transfer.max_bytes_per_sec = Some(300_000));
-    let (handle, _thread) = spawn(cfg, &server)?;
+    let (handle, _thread) = spawn_slow(&server, &root)?;
     for i in 0..150 {
         std::fs::write(root.join(format!("f{i:03}.txt")), i.to_string())?;
     }
@@ -884,9 +882,7 @@ fn an_answer_during_a_sync_holding_the_same_isnt_shown_again() -> R {
     let server = server();
     let dir = tempfile::tempdir()?;
     let root = set_up(&dir.path().canonicalize()?.join("sync"))?;
-    let mut cfg = RunnerConfig::new(&root, &db_of(&root), &"test.example".into(), "a");
-    cfg.tweak = Some(|c| c.exec.transfer.max_bytes_per_sec = Some(300_000));
-    let (handle, _thread) = spawn(cfg, &server)?;
+    let (handle, _thread) = spawn_slow(&server, &root)?;
     for i in 0..60 {
         std::fs::write(root.join(format!("f{i:02}.txt")), i.to_string())?;
     }
@@ -1697,6 +1693,16 @@ fn spawn_at(
     )
 }
 
+/// The newest of the recently synced list of the folder at `root`, as its state DB has it.
+fn recent_synced(
+    root: &Path,
+) -> Result<Vec<hbsync_types::activity::Synced>, Box<dyn std::error::Error>> {
+    let folder = SyncRoot::find(&db_of(root), "test.example", root)?.folder();
+    Ok(AccountReader::open(&db_of(root), "test.example")?
+        .ok_or("no DB")?
+        .recent_synced(folder, 10)?)
+}
+
 /// The runner of `root` on `server`, its transfers at 300 kB/s: 600 kB take two seconds.
 fn spawn_slow(
     server: &Arc<Mutex<FakeServer>>,
@@ -1983,10 +1989,7 @@ fn the_recently_synced_list_moves_while_a_sync_runs() -> R {
         told || on_server(&server, "big.bin")
     })?;
     assert!(told, "nothing told until the sync ended");
-    let folder = SyncRoot::find(&db_of(&root), "test.example", &root)?.folder();
-    let recent = AccountReader::open(&db_of(&root), "test.example")?
-        .ok_or("no DB")?
-        .recent_synced(folder, 10)?;
+    let recent = recent_synced(&root)?;
     assert_eq!(recent.len(), 1, "{recent:?}");
     assert_eq!(recent[0].path, "small.txt");
     wait_until("big.bin is up", || on_server(&server, "big.bin"))?;
@@ -2002,10 +2005,7 @@ fn the_recently_synced_list_follows_the_syncs() -> R {
     a.write("two.txt", "22")?;
     wait_until("both are listed", || a.status().synced_added == 2)?;
     // The list is the folder's state DB's.
-    let folder = SyncRoot::find(&db_of(&a.root), "test.example", &a.root)?.folder();
-    let recent = AccountReader::open(&db_of(&a.root), "test.example")?
-        .ok_or("no DB")?
-        .recent_synced(folder, 10)?;
+    let recent = recent_synced(&a.root)?;
     assert_eq!(recent.len(), 2);
     assert!(
         recent
