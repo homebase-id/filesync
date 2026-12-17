@@ -32,14 +32,39 @@ const WRITTEN_BY_REMOVAL: &str =
 /// [`WRITTEN_BY_REMOVAL`] below a node `t` taken along by the removal at `t.at`.
 const WRITTEN_BY_TAKEN: &str = "(t.at IS NULL OR m.changed_at IS NULL OR m.changed_at <= t.at)";
 
+/// The removed rows `r` with their nodes `n` and what is live in each, `m`, joined by `join`.
+fn removed_live(join: &str) -> String {
+    format!("removed r {join} nodes n ON n.uuid = r.node {join} remote m ON m.parent = n.id")
+}
+
+/// [`ReadTx::taken_files`]' query. Its joins are `CROSS JOIN`s, which keep their order: first
+/// whether anything is dirty (nothing is read while nothing is), then what is removed, then
+/// what is live in each removed folder. Left to itself the planner, which has no statistics,
+/// began with every live node of the account, at each sync with work (filesync #595).
+static TAKEN_FILES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "WITH RECURSIVE {} \
+         SELECT coalesce(sum(d.kind = 0 AND {}), 0), coalesce(sum(b.kind = 0), 0) \
+         FROM taken d LEFT JOIN base b ON b.folder = $F AND b.id = d.id",
+        taken_along(
+            &format!(
+                "(SELECT 1 FROM dirty WHERE folder = $F LIMIT 1) CROSS JOIN {}",
+                removed_live("CROSS JOIN")
+            ),
+            "1"
+        ),
+        removes_taken()
+    )
+});
+
 /// A recursive CTE `taken(id, at, kind)`: the live nodes a folder's removal took along
 /// (`along::taken_along`), each with the time of the removal that took it: below the removed
 /// folders `n` that `seeds` lets in, through live folders (a file takes nothing along).
-fn taken_along(seeds: &str) -> String {
+/// `from` is [`removed_live`], after whatever is to be read before it.
+fn taken_along(from: &str, seeds: &str) -> String {
     format!(
         "taken(id, at, kind) AS ( \
-           SELECT m.id, r.removed_at, m.kind FROM removed r JOIN nodes n ON n.uuid = r.node \
-           JOIN remote m ON m.parent = n.id \
+           SELECT m.id, r.removed_at, m.kind FROM {from} \
            WHERE r.kind = 1 AND {WRITTEN_BY_REMOVAL} AND {seeds} \
            UNION SELECT m.id, t.at, m.kind FROM remote m JOIN taken t ON m.parent = t.id \
            WHERE t.kind = 1 AND {WRITTEN_BY_TAKEN})"
@@ -80,19 +105,11 @@ impl ReadTx<'_> {
     ///   the drive holds, isn't.
     /// - Gone there: the synced ones.
     ///
-    /// One query, nothing read while nothing is dirty (no plan to judge): the removed folders,
-    /// and what is live below them (hardly ever any). Each node is taken once (one parent).
+    /// One query, nothing read while nothing is dirty (no plan to judge): what is in Recently
+    /// deleted (its folders are picked from all of it: 3 MB read at 10,000 items), and what is
+    /// live below them (hardly ever any). Each node is taken once (one parent).
     fn taken_files(&self) -> Result<(u64, u64)> {
-        static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            format!(
-                "WITH RECURSIVE {} \
-                 SELECT coalesce(sum(d.kind = 0 AND {}), 0), coalesce(sum(b.kind = 0), 0) \
-                 FROM taken d LEFT JOIN base b ON b.folder = $F AND b.id = d.id",
-                taken_along("EXISTS (SELECT 1 FROM dirty WHERE folder = $F)"),
-                removes_taken()
-            )
-        });
-        self.count2(&SQL)
+        self.count2(&TAKEN_FILES)
     }
 
     /// [`ReadTx::pending_file_deletes`] of the nodes of held deletes out of the dirty set
@@ -150,7 +167,11 @@ impl ReadTx<'_> {
                 // The removed folders in `node`, and the one above it on the drive (`up`: its
                 // live folders' parents, up to the first not live): its removal takes what is
                 // in `node` along too (only what is in `node` is kept, below).
-                taken_along("(n.id IN (SELECT id FROM sub) OR n.id IN (SELECT id FROM up))"),
+                // (A plain join: the planner begins with these nodes.)
+                taken_along(
+                    &removed_live("JOIN"),
+                    "(n.id IN (SELECT id FROM sub) OR n.id IN (SELECT id FROM up))"
+                ),
                 removes_taken()
             )
         });
@@ -211,6 +232,32 @@ impl FolderTx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the guard reads of a removal's files at every sync begins with whether anything is
+    /// dirty, then with what is removed: not with every live node of the account (filesync
+    /// #595), and with nothing while nothing is dirty.
+    #[test]
+    fn the_files_taken_along_are_read_from_what_is_removed() -> Result<()> {
+        let mut conn = rusqlite::Connection::open_in_memory()?;
+        crate::migrations::apply(&mut conn)?;
+        let sql = TAKEN_FILES.replace("$F", "1");
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+            .query_map([], |r| r.get(3))?
+            .collect::<rusqlite::Result<_>>()?;
+        let at = |step: &str| plan.iter().position(|p| p.starts_with(step));
+        let (dirty, removed, live) = (
+            at("SEARCH dirty USING PRIMARY KEY (folder=?)"),
+            at("SCAN r"),
+            at("SEARCH m USING INDEX remote_parent"),
+        );
+        assert!(
+            dirty.is_some() && dirty < removed && removed < live,
+            "{plan:#?}"
+        );
+        assert!(!plan.iter().any(|p| p.starts_with("SCAN m")), "{plan:#?}");
+        Ok(())
+    }
 
     /// The content states [`GONE_LOCALLY`] leaves out are those that keep a file's absence.
     #[test]

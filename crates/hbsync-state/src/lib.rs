@@ -219,7 +219,8 @@ pub struct StateDb {
 /// A connection's count of its folder's base files, as a read counted it, with the DB's
 /// `data_version` then ([`ReadTx::base_file_count`]): right while no other connection
 /// committed since and this one wrote no base row (then forgotten). Kept in memory, not on
-/// disk: a row kept by triggers cost a page in the log per file synced.
+/// disk: a row kept by triggers cost a page in the log per file synced (as an index of a
+/// folder's files alone would: filesync #595).
 #[derive(Debug, Default)]
 pub(crate) struct FileCount(std::cell::Cell<Option<(u64, u64)>>);
 

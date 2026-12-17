@@ -75,8 +75,9 @@ const SCHEMA: &str = r#"
     ) WITHOUT ROWID;
     -- Each side's rows by their name's sibling hash (`hbsync_namemap::sibling_hash`) with their
     -- folder: planning a change reads the rows that may clash with its name, not the whole
-    -- folder.
-    CREATE INDEX base_parent ON base(parent, name_key, folder);
+    -- folder. The base's with each row's kind, so a folder's base files are counted from the
+    -- index alone (`ReadTx::base_file_count`).
+    CREATE INDEX base_parent ON base(parent, name_key, folder, kind);
 
     -- Per folder: what the last observation saw on disk, as a tree: each row holds its folder
     -- and its on-disk name, so a path is derived and a moved folder changes one row.
@@ -486,6 +487,13 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE remote ADD COLUMN writable INTEGER NOT NULL DEFAULT 0;
     INSERT OR REPLACE INTO kv (key, value)
         SELECT 'remote.rereading', '1' WHERE EXISTS (SELECT 1 FROM kv WHERE key = 'remote.shared');",
+    // 30: a base row's kind in `base_parent`: a folder's base files are counted from the index
+    // alone. Without it the count went through the index to each row of every folder for its
+    // kind, reading more than the DB's size at each sync with work (filesync #595). No page
+    // more is written per file synced for it. The index is made again, once: a read of the
+    // base (25 MB), 2 MB of log and 0.2 to 0.8 s per 100,000 base rows.
+    "DROP INDEX base_parent;
+    CREATE INDEX base_parent ON base(parent, name_key, folder, kind);",
 ];
 
 /// The version this client makes and reads.
@@ -845,6 +853,26 @@ mod tests {
         Ok(())
     }
 
+    /// The guard's count of a folder's base files reads the index `base_parent` alone, in a new
+    /// DB and an upgraded one: not each row for its kind, through the index, which read more
+    /// than the DB's size at every sync with work (filesync #595).
+    #[test]
+    fn the_base_file_count_reads_the_index_alone() -> Result<()> {
+        let mut new = Connection::open_in_memory()?;
+        apply(&mut new)?;
+        let mut upgraded = version_24()?;
+        apply(&mut upgraded)?;
+        for conn in [new, upgraded] {
+            let sql = crate::store::BASE_FILE_COUNT.replace("$F", "1");
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                .query_map([], |r| r.get(3))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(plan, ["SCAN base USING COVERING INDEX base_parent"]);
+        }
+        Ok(())
+    }
+
     /// Whether the DB asks for its feed to be read from its beginning.
     fn asked(conn: &Connection) -> Result<bool> {
         Ok(conn
@@ -873,13 +901,13 @@ mod tests {
     #[test]
     fn a_shares_db_reads_its_feed_again_for_what_may_be_changed() -> Result<()> {
         for shared in [true, false] {
-            // As of the version before: up to date, nothing asked.
+            // As of the version before it (28; what later migrations made stays, and is made
+            // again): nothing asked.
             let mut conn = Connection::open_in_memory()?;
             apply(&mut conn)?;
-            conn.execute_batch(&format!(
-                "ALTER TABLE remote DROP COLUMN writable; PRAGMA user_version = {};",
-                VERSION - 1
-            ))?;
+            conn.execute_batch(
+                "ALTER TABLE remote DROP COLUMN writable; PRAGMA user_version = 28;",
+            )?;
             if shared {
                 conn.execute(
                     "INSERT INTO kv (key, value) VALUES ('remote.shared', '1')",
