@@ -233,22 +233,33 @@ fn a_listing_behind_the_files_own_change_time_doesnt_keep_it_unhashed() -> R {
     fs::hard_link(&path, &link)?;
     // New bytes under its own name (the listing follows), then an attribute set and put back
     // under the other: its change time moves, and its folder's listing keeps the older one.
+    // Until something opens it under its own name (a virus scanner, say): then once more.
     f.write("d/f.txt", b"v2, longer")?;
-    // (Past the clock's step, so its change time isn't that of the write.)
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    hbsync_platform::ops::set_read_only(&link, true)?;
-    hbsync_platform::ops::set_read_only(&link, false)?;
-    let listed = hbsync_platform::listdir::list_dir(&f.root().join("d"))?;
-    let listed = listed.first().ok_or("f.txt is listed")?.meta;
-
-    let (report, dirty) = f.scan()?;
-    let own = hbsync_platform::stat(&path)?;
-    if listed.ctime_ns == own.ctime_ns {
+    let listed = || -> Result<i64, Box<dyn std::error::Error>> {
+        let entries = hbsync_platform::listdir::list_dir(&f.root().join("d"))?;
+        Ok(entries.first().ok_or("f.txt is listed")?.meta.ctime_ns)
+    };
+    let mut lags = false;
+    for _ in 0..5 {
+        let before = listed()?;
+        // (Past the clock's step, so its change time isn't the one before.)
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        hbsync_platform::ops::set_read_only(&link, true)?;
+        hbsync_platform::ops::set_read_only(&link, false)?;
+        lags = listed()? == before;
+        if lags {
+            break;
+        }
+    }
+    if !lags {
         // A volume whose listings follow at once has nothing to show here; NTFS isn't one.
         let family = hbsync_platform::fskind::detect(f.root())?;
         assert_ne!(family, hbsync_platform::FsFamily::Ntfs, "the listing lags");
         return Ok(());
     }
+
+    let (report, dirty) = f.scan()?;
+    let own = hbsync_platform::stat(&path)?;
     assert!(report.unhashed.is_empty(), "{:?}", report.unhashed);
     assert_eq!((report.modified, report.hashed), (1, 1));
     assert_eq!(dirty, [node]);

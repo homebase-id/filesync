@@ -273,11 +273,22 @@ fn results_arrive_while_other_transfers_still_run() -> R {
 }
 
 /// A remote that appends to `path` once it has read `after` bytes of an upload: the file
-/// changes while it is sent.
+/// changes while it is sent. Or, `time_alone`, only moves its change time.
 struct ChangesWhileSent {
     inner: FakeRemote,
     path: std::path::PathBuf,
     after: usize,
+    time_alone: bool,
+}
+
+/// Moves the change time of the file at `path` and nothing else that is synced: made
+/// read-only, and writable again.
+fn move_change_time(path: &std::path::Path) -> std::io::Result<()> {
+    // Past the clock's step, so the new time isn't the old one.
+    std::thread::sleep(Duration::from_millis(30));
+    hbsync_platform::ops::set_read_only(path, true)?;
+    hbsync_platform::ops::set_read_only(path, false)?;
+    Ok(())
 }
 
 impl Remote for ChangesWhileSent {
@@ -299,10 +310,13 @@ impl Remote for ChangesWhileSent {
         };
         let mut first = vec![0; self.after];
         upload.reader.read_exact(&mut first)?;
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&self.path)?
-            .write_all(b"more")?;
+        match self.time_alone {
+            true => move_change_time(&self.path)?,
+            false => fs::OpenOptions::new()
+                .append(true)
+                .open(&self.path)?
+                .write_all(b"more")?,
+        }
         let mut rest = std::io::Cursor::new(first).chain(upload.reader);
         self.inner.create(
             node,
@@ -371,6 +385,7 @@ fn an_upload_whose_file_changed_stops() -> R {
         inner: remote.clone(),
         path: dir.path().join("during"),
         after: 20 << 20,
+        time_alone: false,
     };
     let mut results = Vec::new();
     run_jobs(&midway, TransferConfig::default(), vec![job], |_, r| {
@@ -382,6 +397,59 @@ fn an_upload_whose_file_changed_stops() -> R {
     // Its own look, not the hash of what was sent.
     assert!(matches!(e, JobError::Changed), "{e}");
     assert_eq!(server.lock().map_err(|_| "poisoned")?.live().count(), 0);
+    Ok(())
+}
+
+/// A file hashed before has its own fingerprint in its job: its change time moved alone since
+/// (a rewrite that kept size and write time, maybe), it isn't sent to be refused for its hash,
+/// on any OS.
+#[test]
+fn an_upload_of_a_hashed_file_whose_change_time_moved_stops() -> R {
+    let dir = tempfile::tempdir()?;
+    let remote = FakeRemote::new(FakeServer::new(ServerConfig::default()));
+    let job = upload_job(dir.path(), "hashed", 10)?;
+    move_change_time(&dir.path().join("hashed"))?;
+    let mut results = Vec::new();
+    run_jobs(&remote, TransferConfig::default(), vec![job], |_, r| {
+        results.push(r)
+    });
+    let [JobResult::Failed(e)] = &results[..] else {
+        return Err(format!("{results:?}").into());
+    };
+    assert!(matches!(e, JobError::Changed), "{e}");
+    assert_eq!(remote.faults().uploads, 0, "nothing was sent");
+    Ok(())
+}
+
+/// An upload hashed on send whose file's change time moves while it is read (its bytes with
+/// it, for all the looks can tell) hands on the change time of the look before its first
+/// byte, for the item's row: the next scan finds another, and reads the file.
+#[test]
+fn an_upload_hands_on_the_change_time_from_before_its_read() -> R {
+    let dir = tempfile::tempdir()?;
+    let remote = FakeRemote::new(FakeServer::new(ServerConfig::default()));
+    let mut job = upload_job(dir.path(), "touched", 10)?;
+    let Job::Upload { hash, seen, .. } = &mut job else {
+        return Err("an upload".into());
+    };
+    *hash = SendHash::OnSend(HashAlgorithm::Blake3);
+    let before = seen.ctime_ns;
+    let midway = ChangesWhileSent {
+        inner: remote.clone(),
+        path: dir.path().join("touched"),
+        after: 5,
+        time_alone: true,
+    };
+    let mut results = Vec::new();
+    run_jobs(&midway, TransferConfig::default(), vec![job], |_, r| {
+        results.push(r)
+    });
+    let [JobResult::Written(_, ctime_ns)] = &results[..] else {
+        return Err(format!("{results:?}").into());
+    };
+    assert_eq!(*ctime_ns, Some(before));
+    let now = hbsync_platform::stat(&dir.path().join("touched"))?;
+    assert_ne!(now.ctime_ns, before, "its change time moved meanwhile");
     Ok(())
 }
 
@@ -417,6 +485,7 @@ fn an_upload_hashed_on_send_is_looked_at_after_its_last_byte() -> R {
         inner: remote.clone(),
         path: dir.path().join("changed"),
         after: 5,
+        time_alone: false,
     };
     let mut results = Vec::new();
     run_jobs(&midway, TransferConfig::default(), vec![job], |_, r| {

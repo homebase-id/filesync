@@ -76,16 +76,18 @@ impl Fingerprint {
         self.same_after_rename(meta) && self.file_id == meta.file_id
     }
 
-    /// Whether `meta`, the file's own, shows the file as this fingerprint was taken of it:
-    /// [`Fingerprint::same_bytes`], and the same change time where that tells of more
-    /// ([`CHANGE_TIME_TELLS`]).
+    /// Whether `meta`, the file's own, shows the file as this fingerprint, taken from its
+    /// folder's listing, had it: [`Fingerprint::same_bytes`], and the same change time where
+    /// that tells of more ([`CHANGE_TIME_TELLS`]). Not for a fingerprint that is the file's
+    /// own (a row with a hash): of that, all four count on every OS.
     pub fn unchanged(&self, meta: &LocalMeta) -> bool {
         self.same_bytes(meta) && (!CHANGE_TIME_TELLS || self.ctime_ns == meta.ctime_ns)
     }
 }
 
-/// Whether a file's change time that moved alone since a fingerprint was taken counts as a
-/// change of the file where its bytes are about to be used.
+/// Whether a file's own change time being another than its folder's listing told (its
+/// size, write time and id the same) counts as a change of the file, where it is hashed, or
+/// sent to be hashed on the way.
 ///
 /// It does on macOS and Linux, where it tells of a tag set since, to be read first. Not on
 /// Windows: nothing synced there moves it alone (no tags, no executable bit), and a

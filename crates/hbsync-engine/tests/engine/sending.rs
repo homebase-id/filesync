@@ -160,6 +160,35 @@ fn a_hashed_file_whose_change_time_moved_is_read_again_first() -> R {
     Ok(())
 }
 
+/// On Windows, a hashed file whose change time moved under another name (a hard link in
+/// another folder), its folder's listing staying behind: the look before its upload finds the
+/// file another than its row, and that look has the listing follow, so the scan it asks for
+/// reads the file and the edit goes up a round later. It isn't planned and skipped for good.
+#[cfg(windows)]
+#[test]
+fn a_hashed_file_changed_under_another_name_goes_up_a_round_later() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("doc.txt", "v1")?;
+    a.sync()?;
+    a.write("doc.txt", "v2, edited")?;
+    a.engine.scan_local()?;
+    assert!(hashes(&mut a, "doc.txt")?.0.is_some(), "hashed by the scan");
+    let links = tempfile::tempdir()?;
+    let link = links.path().join("doc.link");
+    fs::hard_link(a.root.join("doc.txt"), &link)?;
+    move_change_time(&link)?;
+    // Within a few syncs, none of them with a scan of its own before it.
+    for _ in 0..3 {
+        a.engine.sync("2026-10-08", false)?;
+    }
+    assert_eq!(a.remote.faults().uploads, 2, "v1, then v2");
+    let mut b = Client::new(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.read_text("doc.txt")?, "v2, edited");
+    Ok(())
+}
+
 /// Where a change time tells of a tag set since (macOS, Linux), a file whose change time
 /// moved between its scan and its upload is read again first, as ever: its upload waits a
 /// round.
