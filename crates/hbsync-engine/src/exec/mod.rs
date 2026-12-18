@@ -95,8 +95,6 @@ pub(crate) struct Executor<'a> {
     /// Set by the caller to stop the run between operations.
     stop: Option<Arc<AtomicBool>>,
     progress: Arc<Counters>,
-    /// The transfers already in `progress`'s total.
-    counted: HashSet<NodeId>,
     /// What the run put on the recent list as it went ([`Executor::tell`]): how many of the
     /// report's entries, after which mark in the list (none: nothing yet), and when it last
     /// did, or began.
@@ -250,7 +248,6 @@ impl<'a> Executor<'a> {
             heard: Heard::default(),
             stop: None,
             progress: Arc::default(),
-            counted: HashSet::new(),
             told: 0,
             listed_after: None,
             told_at: Instant::now(),
@@ -349,10 +346,15 @@ impl<'a> Executor<'a> {
     }
 
     fn run_ops(&mut self, ops: Vec<Op>) -> Result<(), StateError> {
+        // Each file once a sync: one an earlier round left undone is in the total already.
         let visible = ops.iter().filter(|op| activity::kind_of(op).is_some());
+        let new = {
+            let mut counted = crate::lock(&self.progress.counted);
+            visible.filter(|op| counted.file(op.node())).count()
+        };
         self.progress
             .files_total
-            .fetch_add(visible.count() as u64, Ordering::Relaxed);
+            .fetch_add(new as u64, Ordering::Relaxed);
         self.count_bytes(&ops)?;
         self.schedule.load(ops);
         let mut batch = Batch::default();
@@ -745,8 +747,10 @@ impl<'a> Executor<'a> {
         let Some(kind) = activity::kind_of(op) else {
             return Ok(());
         };
-        self.progress.files_done.fetch_add(1, Ordering::Relaxed);
         let node = op.node();
+        if crate::lock(&self.progress.counted).done(node) {
+            self.progress.files_done.fetch_add(1, Ordering::Relaxed);
+        }
         let (path, bytes) = match gone {
             Some(path) => (Some(path), 0),
             None => self.db.read(|s| {
@@ -797,11 +801,14 @@ impl<'a> Executor<'a> {
             }
             Ok(sizes)
         })?;
-        let total: u64 = sizes
-            .into_iter()
-            .filter(|(node, _)| self.counted.insert(*node))
-            .map(|(_, size)| size)
-            .sum();
+        let total: u64 = {
+            let mut counted = crate::lock(&self.progress.counted);
+            sizes
+                .into_iter()
+                .filter(|(node, _)| counted.bytes(*node))
+                .map(|(_, size)| size)
+                .sum()
+        };
         self.progress
             .bytes_total
             .fetch_add(total, Ordering::Relaxed);
@@ -837,11 +844,13 @@ impl<'a> Executor<'a> {
         }
         // Counted up front by `count_bytes`; a retried transfer's bytes count once.
         let progress = Arc::clone(&self.progress);
-        let new_bytes: u64 = jobs
-            .iter()
-            .filter(|j| self.counted.insert(j.node()))
-            .map(Job::size)
-            .sum();
+        let new_bytes: u64 = {
+            let mut counted = crate::lock(&progress.counted);
+            jobs.iter()
+                .filter(|j| counted.bytes(j.node()))
+                .map(Job::size)
+                .sum()
+        };
         progress.bytes_total.fetch_add(new_bytes, Ordering::Relaxed);
         // Commit transfers as soon as they finish (with the others that finished meanwhile):
         // small files don't wait for a large one, and a crash loses only transfers still in

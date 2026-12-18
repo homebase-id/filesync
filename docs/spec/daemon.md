@@ -952,7 +952,8 @@ included (service managers restart it then).
 
 ### States
 
-`starting` (catching up, then the first sync, with its progress), `syncing`, `idle`, `paused`, `offline` (can't
+`starting` (catching up: the folder's walk or journal, and the drive's feed), `syncing` (start-up's
+first sync too, once it has files to move: a first upload takes hours), `idle`, `paused`, `offline` (can't
 reach the identity), `failing` (another failure, or the folder gone), `denied` (the identity
 refused this device: log in again, `hbsync setup`; `lacks_key` when the drive is private and
 this login holds no key that opens it), `waiting` (what another identity shares, below),
@@ -1067,9 +1068,10 @@ Replies:
   `path`, `kind` (`"main"`, `{"role":"documents"}`, or this computer's Desktop,
   `{"desktop":"<uuid>"}`), `sharer` where it holds what another identity shares with the
   account (that identity; left out otherwise: such a folder is read-only, sync semantics
-  §13, and never the main folder, whatever its `kind`), `state`, `progress` (while `starting` or
-  `syncing`, once the sync has a plan; its totals grow as each batch of up to 20,000 items is
-  planned), `paused_until`, `held_deletes`, and `notes_added` and `synced_added`, which tell
+  §13, and never the main folder, whatever its `kind`), `state`, `progress` (while `syncing`,
+  once the sync has a plan: each file and its bytes once, however many rounds plan it; its
+  totals grow as each batch of up to 20,000 items is planned, and a sync that goes on where
+  the last one was cut short, by its round limit or a pause, keeps that one's counts), `paused_until`, `held_deletes`, and `notes_added` and `synced_added`, which tell
   a client that there is something new: `notes_added` counts the notes, `synced_added` moves
   whenever the recently synced list changes (while a sync runs too; it counts nothing). The
   main folder of an account other identities share with

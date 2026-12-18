@@ -470,6 +470,82 @@ fn progress_knows_the_whole_plan_up_front() -> R {
     Ok(())
 }
 
+/// A file a round leaves undone is planned again by a later round of the same sync: it and
+/// its bytes are in the totals once (#588: "71 GB of 334 GB" for a folder of 152 GB).
+#[test]
+fn a_file_planned_again_counts_once() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("a.txt", "0123456789")?;
+    a.write("b.txt", "0123456789")?;
+    a.write("stuck.txt", "0123456789")?;
+    a.remote.faults().fail_writes_named = Some("stuck.txt".into());
+    a.engine.scan_local()?;
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert!(report.rounds > 1, "stuck.txt was planned again: {report:?}");
+    assert_eq!((report.ops_done, report.pending), (2, 1), "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (2, 3));
+    assert_eq!(progress.bytes_total, 30, "{progress:?}");
+
+    // The next sync isn't that one going on (it ended by itself): counted anew, and done.
+    assert!(!a.engine.goes_on());
+    a.remote.faults().fail_writes_named = None;
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert_eq!((report.ops_done, report.pending), (1, 0), "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (1, 1));
+    assert_eq!((progress.bytes_done, progress.bytes_total), (10, 10));
+    Ok(())
+}
+
+/// A sync cut short by its round limit is followed by one that goes on where it stopped,
+/// with its counts: what is shown doesn't start over with what is left (#588). What is synced
+/// after one of them ended by itself counts anew.
+#[test]
+fn a_sync_that_goes_on_keeps_its_counts() -> R {
+    let server = server();
+    let mut a = Client::with_config(&server, "a", |cfg| {
+        cfg.batch = 2;
+        cfg.max_rounds = 1;
+    })?;
+    for i in 0..5 {
+        a.write(&format!("f{i}.txt"), "0123456789")?;
+    }
+    a.engine.scan_local()?;
+    // Two files a sync: its one round plans a page of two.
+    for (done, unfinished) in [(2, true), (4, true), (5, false)] {
+        let report = a.engine.sync_once("2026-12-18")?;
+        assert_eq!(report.unfinished, unfinished, "{report:?}");
+        assert_eq!(a.engine.goes_on(), unfinished);
+        let progress = a.engine.progress().get();
+        assert_eq!((progress.files_done, progress.files_total), (done, done));
+        assert_eq!(
+            (progress.bytes_done, progress.bytes_total),
+            (done * 10, done * 10)
+        );
+    }
+    // (What was uploaded is settled by later rounds, two nodes a sync here: till one ends by
+    // itself, they go on.)
+    for _ in 0..10 {
+        if !a.engine.sync_once("2026-12-18")?.unfinished {
+            break;
+        }
+    }
+    assert!(!a.engine.goes_on());
+    a.write("later.txt", "0123")?;
+    a.engine.scan_local()?;
+    for _ in 0..10 {
+        if a.engine.sync_once("2026-12-18")?.ops_done > 0 {
+            break;
+        }
+    }
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (1, 1));
+    assert_eq!((progress.bytes_done, progress.bytes_total), (4, 4));
+    Ok(())
+}
+
 /// When the remote stops answering mid-plan, the run gives up after a few transient errors in
 /// a row (pausing between them) instead of trying every queued operation four times.
 #[test]

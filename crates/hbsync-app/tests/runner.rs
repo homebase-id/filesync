@@ -2078,7 +2078,8 @@ fn the_recently_synced_list_follows_the_syncs() -> R {
     Ok(())
 }
 
-/// The first sync runs inside start-up: its progress shows while the state is still `Starting`.
+/// The first sync runs inside start-up: its progress shows, and it is `Syncing` then, not
+/// `Starting` (#588: a first upload takes hours).
 #[test]
 fn progress_shows_during_the_first_sync() -> R {
     let server = server();
@@ -2094,7 +2095,7 @@ fn progress_shows_during_the_first_sync() -> R {
         seen.is_some_and(|(_, p)| p.bytes_done > 0)
     })?;
     let (state, p) = seen.ok_or("no progress")?;
-    assert_eq!((state, p.bytes_total), (State::Starting, 600_000));
+    assert_eq!((state, p.bytes_total), (State::Syncing, 600_000));
     wait_until("big.bin is up", || on_server(&server, "big.bin"))?;
     handle.send(Command::Stop);
     Ok(())

@@ -272,6 +272,9 @@ pub struct Engine {
     held: HeldDeletes,
     /// How far the current sync is.
     progress: Arc<Counters>,
+    /// The last sync was cut short (its round limit, a stop) with work left: the next one goes
+    /// on where it stopped, and with its counts ([`Engine::goes_on`]).
+    goes_on: bool,
     /// Nodes whose placement records the current sync pass rescanned for: each once (a file
     /// that can't be hashed yet isn't read again every round).
     rescanned: std::collections::HashSet<NodeId>,
@@ -387,6 +390,7 @@ impl Engine {
             stop: Arc::default(),
             held: HeldDeletes::new(),
             progress: Arc::default(),
+            goes_on: false,
             rescanned: Default::default(),
             left: Default::default(),
             refusals: FolderRefusals::default(),
@@ -458,9 +462,19 @@ impl Engine {
         self.db.write(|s| new_scope(s, &self.cfg.folder.scope))
     }
 
-    /// How far the current sync is (started over at each sync), to show while it runs.
+    /// How far the current sync is, to show while it runs: started over at each sync, unless
+    /// it goes on where the last one stopped ([`Engine::goes_on`]).
     pub fn progress(&self) -> Arc<Counters> {
         Arc::clone(&self.progress)
+    }
+
+    /// Whether the next sync goes on where the last one stopped: that one was cut short (by
+    /// its round limit, as a first upload larger than a sync's rounds take is, or by a stop)
+    /// with work left. It keeps the last one's counts then, so what is shown doesn't start
+    /// over with what is left (filesync #588). Not after a sync that ended by itself, with
+    /// work left or not: what is tried again then is counted anew.
+    pub fn goes_on(&self) -> bool {
+        self.goes_on
     }
 
     /// Counts into `progress` from now on (shared with whoever shows it).
@@ -946,7 +960,9 @@ impl Engine {
 
     fn sync_pass(&mut self, date: &str, pulled: Pull) -> Result<SyncReport, EngineError> {
         let mut report = SyncReport::default();
-        self.progress.reset();
+        if !self.goes_on {
+            self.progress.reset();
+        }
         self.rescanned.clear();
         self.waited.new_pass();
         self.unreported = None;
@@ -1065,6 +1081,7 @@ impl Engine {
         }
         report.unfinished = !swept
             || (report.pending > 0 && !(report.skipped.is_empty() && report.failed.is_empty()));
+        self.goes_on &= report.unfinished;
         if report.ops_done > 0 || report.feed.deleted > 0 {
             // Ids of nodes gone everywhere.
             self.db.write(|s| s.account().collect_nodes())?;
@@ -1142,6 +1159,7 @@ impl Engine {
                 let page = std::mem::take(&mut hold_out);
                 if !progress {
                     settled = whole.then_some(page);
+                    self.goes_on = false;
                     break;
                 }
                 progress = false;
@@ -1150,6 +1168,9 @@ impl Engine {
             }
             if !go {
                 report.stopped |= stop;
+                // Cut short: with work left ([`SyncReport::unfinished`], decided at the
+                // sync's end), the next sync goes on from here.
+                self.goes_on = true;
                 break;
             }
             // What a page waits for (a folder it waits for with its dirty subtree; a clash

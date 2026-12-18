@@ -2,6 +2,7 @@
 //! changes of one kind in one folder taken together.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hbsync_state::{ReadTx, StateError};
@@ -27,13 +28,16 @@ pub(crate) const LIVE: usize = 50;
 pub(crate) const TOLD_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How far a sync is, counted as it goes ([`Progress`] when read). Shared with whoever shows
-/// it; started over at each sync, but for `listed`.
+/// it; started over at each sync that doesn't go on where the last one stopped
+/// ([`crate::Engine::goes_on`]), but for `listed`.
 #[derive(Debug, Default)]
 pub struct Counters {
     pub files_done: AtomicU64,
     pub files_total: AtomicU64,
     pub bytes_done: AtomicU64,
     pub bytes_total: AtomicU64,
+    /// What the totals hold already, by node ([`Counted`]): started over with them.
+    pub(crate) counted: Mutex<Counted>,
     /// Moves whenever the recent list changes, for as long as these counters live (never
     /// started over; no count of anything: an entry listed by itself and again in a group
     /// moves it twice): whoever shows the list reads it again then, while a sync runs too.
@@ -50,6 +54,7 @@ impl Counters {
         ] {
             n.store(0, Ordering::Relaxed);
         }
+        *crate::lock(&self.counted) = Counted::default();
     }
 
     pub fn get(&self) -> Progress {
@@ -60,6 +65,48 @@ impl Counters {
             bytes_done: get(&self.bytes_done),
             bytes_total: get(&self.bytes_total),
         }
+    }
+}
+
+/// What a sync's totals hold, by node: each file and its bytes once, however many rounds plan
+/// it (a sync plans its dirty nodes page by page, round after round, and what a round leaves
+/// undone is planned again by a later one: filesync #588), till it is done; one planned again
+/// after that is new work, counted again. 20 to 40 bytes a node the sync has something to
+/// show for (18 a pair, in a table up to half empty), freed when the counters start over.
+#[derive(Debug, Default)]
+pub(crate) struct Counted(HashMap<NodeId, Seen>);
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Seen {
+    /// Its bytes are in the total.
+    bytes: bool,
+    /// It was done since it was counted.
+    done: bool,
+}
+
+impl Counted {
+    /// Whether `node`, planned now, is one more file for the total: not in it yet, or done
+    /// since it was counted.
+    pub(crate) fn file(&mut self, node: NodeId) -> bool {
+        match self.0.insert(node, Seen::default()) {
+            Some(seen) if !seen.done => {
+                self.0.insert(node, seen);
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether `node`'s bytes are still to be added to the total.
+    pub(crate) fn bytes(&mut self, node: NodeId) -> bool {
+        !std::mem::replace(&mut self.0.entry(node).or_default().bytes, true)
+    }
+
+    /// Whether `node`, done now, is one more file done: counted, and not done since.
+    pub(crate) fn done(&mut self, node: NodeId) -> bool {
+        self.0
+            .get_mut(&node)
+            .is_some_and(|seen| !std::mem::replace(&mut seen.done, true))
     }
 }
 
@@ -169,6 +216,20 @@ pub(crate) fn group(entries: Vec<Synced>, over: usize) -> Vec<Synced> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node is one file and its bytes once, however often it is planned, till it is done;
+    /// planned after that, it is new work.
+    #[test]
+    fn a_node_counts_once_till_it_is_done() {
+        let mut counted = Counted::default();
+        let node = NodeId::ROOT;
+        assert!(counted.file(node) && !counted.file(node));
+        assert!(counted.bytes(node) && !counted.bytes(node));
+        assert!(counted.done(node) && !counted.done(node), "done once");
+        assert!(counted.file(node) && counted.bytes(node), "planned again");
+        assert!(counted.done(node));
+        assert!(!counted.done(NodeId::OUTSIDE), "never counted");
+    }
 
     fn entry(kind: SyncedKind, path: &str, bytes: u64) -> Synced {
         Synced {
