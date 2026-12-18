@@ -582,9 +582,19 @@ impl FolderTx<'_> {
 
     /// The upload of `node`'s file, hashed on send while it showed `seen`, sent bytes of
     /// content `hash`: its row takes that hash if it still shows `seen`, and is hashed on send
-    /// no more. Whether it took it: else it stays to be hashed, not free any more (it has a
-    /// base), so it is read before it is planned again.
-    pub fn sent_hash(&self, node: NodeId, seen: &Fingerprint, hash: ContentHash) -> Result<bool> {
+    /// no more. With it, `ctime_ns`: the file's own change time at the look before its bytes
+    /// were read (`seen`'s, or on Windows what the file itself told then, which the next
+    /// listing shows: with the scan's it would be read again; one that moved during the read
+    /// isn't taken, so that scan reads the file). Whether it took the hash: else it
+    /// stays to be hashed, not free any more (it has a base), so it is read before it is
+    /// planned again.
+    pub fn sent_hash(
+        &self,
+        node: NodeId,
+        seen: &Fingerprint,
+        ctime_ns: i64,
+        hash: ContentHash,
+    ) -> Result<bool> {
         let Some(row) = self.local_by_node(node)?.filter(|r| r.send_hash) else {
             return Ok(true);
         };
@@ -592,10 +602,10 @@ impl FolderTx<'_> {
             return Ok(false);
         }
         self.prep(
-            "UPDATE local SET hash = ?2, send_hash = 0 \
+            "UPDATE local SET hash = ?2, send_hash = 0, ctime_ns = ?3 \
              WHERE folder = $F AND id = (SELECT id FROM nodes WHERE uuid = ?1)",
         )?
-        .execute(params![node.0.as_bytes(), codec::hash_to(&hash)])?;
+        .execute(params![node.0.as_bytes(), codec::hash_to(&hash), ctime_ns])?;
         Ok(true)
     }
 

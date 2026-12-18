@@ -216,6 +216,65 @@ fn edit_and_touch() -> R {
     Ok(())
 }
 
+/// A file whose folder's listing lags its own change time (`hbsync_platform::CHANGE_TIME_TELLS`:
+/// made so here through a hard link in another folder) is hashed all the same, its row taking
+/// the file's own fingerprint; the next scan, whose listing shows that, reads nothing.
+#[cfg(windows)]
+#[test]
+fn a_listing_behind_the_files_own_change_time_doesnt_keep_it_unhashed() -> R {
+    let mut f = Fixture::new()?;
+    f.write("d/f.txt", b"v1")?;
+    f.scan()?;
+    let node = f.node("d/f.txt")?;
+    let path = f.root().join("d/f.txt");
+    // Another name for it, in a folder beside the root (the same volume).
+    let links = tempfile::tempdir()?;
+    let link = links.path().join("f.link");
+    fs::hard_link(&path, &link)?;
+    // New bytes under its own name (the listing follows), then an attribute set and put back
+    // under the other: its change time moves, and its folder's listing keeps the older one.
+    // Until something opens it under its own name (a virus scanner, say): then once more.
+    f.write("d/f.txt", b"v2, longer")?;
+    let listed = || -> Result<i64, Box<dyn std::error::Error>> {
+        let entries = hbsync_platform::listdir::list_dir(&f.root().join("d"))?;
+        Ok(entries.first().ok_or("f.txt is listed")?.meta.ctime_ns)
+    };
+    let mut lags = false;
+    for _ in 0..5 {
+        let before = listed()?;
+        // (Past the clock's step, so its change time isn't the one before.)
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        hbsync_platform::ops::set_read_only(&link, true)?;
+        hbsync_platform::ops::set_read_only(&link, false)?;
+        lags = listed()? == before;
+        if lags {
+            break;
+        }
+    }
+    if !lags {
+        // A volume whose listings follow at once has nothing to show here; NTFS isn't one.
+        let family = hbsync_platform::fskind::detect(f.root())?;
+        assert_ne!(family, hbsync_platform::FsFamily::Ntfs, "the listing lags");
+        return Ok(());
+    }
+
+    let (report, dirty) = f.scan()?;
+    let own = hbsync_platform::stat(&path)?;
+    assert!(report.unhashed.is_empty(), "{:?}", report.unhashed);
+    assert_eq!((report.modified, report.hashed), (1, 1));
+    assert_eq!(dirty, [node]);
+    let row =
+        f.db.read(|s| s.get_local(&p("d/f.txt")))?
+            .ok_or("its row")?;
+    assert!(row.hash.is_some());
+    assert_eq!(row.fingerprint, own.fingerprint(), "the file's own");
+
+    let (report, dirty) = f.scan()?;
+    assert_eq!((report.modified, report.hashed), (0, 0), "read once");
+    assert!(dirty.is_empty());
+    Ok(())
+}
+
 /// An item a delete moved aside (`.hbsync/aside`, sync semantics §7) isn't gone to the scan:
 /// its rows stay, with what is below it, for it to come back to (put back by the delete's check
 /// or the next sync's recovery), and nothing is dirtied. Back in place, it is the same node.

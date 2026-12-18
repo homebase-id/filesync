@@ -685,8 +685,7 @@ impl Engine {
             // moved (else the row stays, and the scan looks at the file).
             if as_scanned
                 && let Ok(meta) = hbsync_platform::stat(&at)
-                && meta.file_id == fp.file_id
-                && fp.same_after_rename(&meta)
+                && fp.same_bytes(&meta)
             {
                 changed.push(hbsync_state::LocalRow {
                     fingerprint: meta.fingerprint(),

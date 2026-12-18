@@ -88,3 +88,122 @@ fn a_new_file_with_a_name_the_drive_has_is_read_first() -> R {
     assert!(texts.iter().any(|t| t.ends_with("= b's")), "{texts:?}");
     Ok(())
 }
+
+/// Moves the change time of the file at `path` and nothing else that is synced: made
+/// read-only, and writable again.
+fn move_change_time(path: &std::path::Path) -> std::io::Result<()> {
+    // Past the clock's step, so the new time isn't the old one.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    hbsync_platform::ops::set_read_only(path, true)?;
+    hbsync_platform::ops::set_read_only(path, false)?;
+    Ok(())
+}
+
+/// Where a change time alone is no change (`hbsync_platform::CHANGE_TIME_TELLS`: Windows), a
+/// new file whose change time is another at its upload than at its scan is sent all the
+/// same, and its row takes the file's own change time with the hash of what was sent: no
+/// scan reads it again.
+#[cfg(windows)]
+#[test]
+fn a_change_time_that_moved_since_the_scan_doesnt_stop_the_upload() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("new.bin", "fresh")?;
+    a.engine.scan_local()?;
+    assert!(hashes(&mut a, "new.bin")?.1, "left to be hashed on send");
+    let path = a.root.join("new.bin");
+    let scanned = hbsync_platform::stat(&path)?;
+    move_change_time(&path)?;
+    let now = hbsync_platform::stat(&path)?;
+    assert_ne!(now.ctime_ns, scanned.ctime_ns, "the change time moved");
+    assert!(scanned.fingerprint().same_bytes(&now));
+
+    let report = a.engine.sync("2026-10-08", true)?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert_eq!((report.ops_done, report.pending), (1, 0), "{report:?}");
+    assert_eq!(a.remote.faults().uploads, 1);
+    let (hash, send_hash, _) = hashes(&mut a, "new.bin")?;
+    assert!(hash.is_some() && !send_hash);
+    let scan = a.engine.scan_local()?;
+    assert_eq!(
+        (scan.hashed, scan.dirty),
+        (0, 0),
+        "its row is the file's own"
+    );
+
+    let mut b = Client::new(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.read_text("new.bin")?, "fresh");
+    Ok(())
+}
+
+/// A file hashed by the scan has its own fingerprint in its row, all of which counts on every
+/// OS: its change time moved since (a rewrite that kept size and write time, maybe), it is
+/// read again before it is sent, not sent to be refused for its hash.
+#[test]
+fn a_hashed_file_whose_change_time_moved_is_read_again_first() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("doc.txt", "v1")?;
+    a.sync()?;
+    a.write("doc.txt", "v2, edited")?;
+    a.engine.scan_local()?;
+    assert!(hashes(&mut a, "doc.txt")?.0.is_some(), "hashed by the scan");
+    move_change_time(&a.root.join("doc.txt"))?;
+    let report = a.engine.sync("2026-10-08", true)?;
+    assert_eq!(report.skipped.len(), 1, "{report:?}");
+    assert_eq!(a.remote.faults().uploads, 1, "v1 alone");
+    a.sync()?;
+    let mut b = Client::new(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.read_text("doc.txt")?, "v2, edited");
+    Ok(())
+}
+
+/// On Windows, a hashed file whose change time moved under another name (a hard link in
+/// another folder), its folder's listing staying behind: the look before its upload finds the
+/// file another than its row, and that look has the listing follow, so the scan it asks for
+/// reads the file and the edit goes up a round later. It isn't planned and skipped for good.
+#[cfg(windows)]
+#[test]
+fn a_hashed_file_changed_under_another_name_goes_up_a_round_later() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("doc.txt", "v1")?;
+    a.sync()?;
+    a.write("doc.txt", "v2, edited")?;
+    a.engine.scan_local()?;
+    assert!(hashes(&mut a, "doc.txt")?.0.is_some(), "hashed by the scan");
+    let links = tempfile::tempdir()?;
+    let link = links.path().join("doc.link");
+    fs::hard_link(a.root.join("doc.txt"), &link)?;
+    move_change_time(&link)?;
+    // Within a few syncs, none of them with a scan of its own before it.
+    for _ in 0..3 {
+        a.engine.sync("2026-10-08", false)?;
+    }
+    assert_eq!(a.remote.faults().uploads, 2, "v1, then v2");
+    let mut b = Client::new(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.read_text("doc.txt")?, "v2, edited");
+    Ok(())
+}
+
+/// Where a change time tells of a tag set since (macOS, Linux), a file whose change time
+/// moved between its scan and its upload is read again first, as ever: its upload waits a
+/// round.
+#[cfg(unix)]
+#[test]
+fn a_change_time_that_tells_of_tags_holds_the_upload_a_round() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("new.bin", "fresh")?;
+    a.engine.scan_local()?;
+    move_change_time(&a.root.join("new.bin"))?;
+    let report = a.engine.sync("2026-10-08", true)?;
+    assert_eq!(report.skipped.len(), 1, "{report:?}");
+    assert_eq!(a.remote.faults().uploads, 0);
+    a.sync()?;
+    assert_eq!(a.remote.faults().uploads, 1);
+    Ok(())
+}

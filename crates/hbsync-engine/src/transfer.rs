@@ -252,8 +252,11 @@ pub enum JobResult {
         file: CompletedFile,
         local_hash: ContentHash,
     },
-    /// An upload or a [`Job::Meta`] landed.
-    Written(Written),
+    /// An upload or a [`Job::Meta`] landed. Of an upload, the file's own change time at the
+    /// look before its first byte was read, for the item's row ([`Sent::ctime_ns`]).
+    ///
+    /// [`Sent::ctime_ns`]: crate::settle::Sent::ctime_ns
+    Written(Written, Option<i64>),
     Failed(JobError),
 }
 
@@ -483,11 +486,17 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
             seen,
         } => (|| {
             let file = std::fs::File::open(path)?;
-            // Changed since it was hashed (it may have waited in the queue): no use sending it
-            // to be refused.
-            if !shows(path, seen) {
+            // Changed since the scan saw it (it may have waited in the queue): no use sending
+            // it to be refused. A file hashed before has its own fingerprint in its row: all
+            // of it counts. One hashed as it is sent has the scan's, whose change time alone
+            // is no change where that tells nothing (`Fingerprint::unchanged`).
+            let before = hbsync_platform::stat(path).ok().filter(|m| match hash {
+                SendHash::Known(_) => m.fingerprint() == *seen,
+                SendHash::OnSend(_) => seen.unchanged(m),
+            });
+            let Some(before) = before else {
                 return Err(JobError::Changed);
-            }
+            };
             let mut reader = Watched {
                 file,
                 path,
@@ -501,7 +510,7 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
             // takes their hash only if it still shows all of `seen`: `FolderTx::sent_hash`.)
             let moved = AtomicBool::new(false);
             let unchanged = || {
-                let same = hbsync_platform::stat(path).is_ok_and(|m| same_bytes(seen, &m));
+                let same = hbsync_platform::stat(path).is_ok_and(|m| seen.same_bytes(&m));
                 moved.fetch_or(!same, Ordering::Relaxed);
                 same
             };
@@ -519,7 +528,9 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
                 pace: Some(meter),
             });
             match write(remote, meta, target.as_ref(), *from, upload) {
-                Ok(written) => Ok(JobResult::Written(written)),
+                // Its change time from before the read: one that moved while it was read
+                // (its bytes with it, maybe) differs from the row's at the next scan.
+                Ok(written) => Ok(JobResult::Written(written, Some(before.ctime_ns))),
                 // However the remote took the read that stopped.
                 Err(_) if reader.changed || moved.load(Ordering::Relaxed) => Err(JobError::Changed),
                 // The file, not the drive, failed.
@@ -528,21 +539,10 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
             }
         })(),
         Job::Meta { meta, target, from } => write(remote, meta, target.as_ref(), *from, None)
-            .map(JobResult::Written)
+            .map(|written| JobResult::Written(written, None))
             .map_err(JobError::Remote),
     };
     result.unwrap_or_else(JobResult::Failed)
-}
-
-/// Whether the file at `path` still shows fingerprint `seen`.
-fn shows(path: &Path, seen: &Fingerprint) -> bool {
-    hbsync_platform::stat(path).is_ok_and(|m| m.fingerprint() == *seen)
-}
-
-/// Whether `meta` shows the bytes a file had at `seen`: its size, mtime and file id. Not its
-/// change time: a tag or a preview's mark moves that.
-fn same_bytes(seen: &Fingerprint, meta: &hbsync_platform::LocalMeta) -> bool {
-    seen.same_after_rename(meta) && meta.file_id == seen.file_id
 }
 
 /// Bytes of an upload between two looks at its file: a change stops it there, not once all of
@@ -568,7 +568,7 @@ impl Read for Watched<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.since_look >= LOOK_EVERY {
             self.since_look = 0;
-            let same = stat_open(&self.file, self.path).is_ok_and(|m| same_bytes(&self.seen, &m));
+            let same = stat_open(&self.file, self.path).is_ok_and(|m| self.seen.same_bytes(&m));
             if !same {
                 self.changed = true;
                 return Err(io::Error::other("changed since it was hashed"));
@@ -612,7 +612,10 @@ fn remove(remote: &dyn Remote, jobs: Vec<Job>) -> Vec<(Job, JobResult)> {
     jobs.into_iter()
         .zip(answers)
         .map(|(job, answer)| {
-            let result = answer.map_or_else(|e| JobResult::Failed(e.into()), JobResult::Written);
+            let result = match answer {
+                Ok(written) => JobResult::Written(written, None),
+                Err(e) => JobResult::Failed(e.into()),
+            };
             (job, result)
         })
         .collect()

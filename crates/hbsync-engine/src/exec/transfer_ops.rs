@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::gone;
+use crate::settle::Sent;
 use crate::settle::rules::Acts;
 use hbsync_types::ContentHash;
 
@@ -290,7 +291,14 @@ impl Executor<'_> {
         let Some(row) = row else {
             return Err(Outcome::stale("gone locally"));
         };
-        if !self.on_disk_unchanged(&row) {
+        // As the transfer looks at it: a file to be hashed as it is sent has the scan's
+        // fingerprint, whose change time alone is no change where that tells nothing.
+        let unchanged = match row.send_hash {
+            true => hbsync_platform::stat(&self.disk.abs(&row.path))
+                .is_ok_and(|m| m.kind == EntryKind::File && row.fingerprint.unchanged(&m)),
+            false => self.on_disk_unchanged(&row),
+        };
+        if !unchanged {
             return Err(rescan(&mut self.report, &row.path));
         }
         let Some(file) = file else {
@@ -432,7 +440,8 @@ impl Executor<'_> {
         // an id of its own once, it may be given one again: `sent_under_an_id_of_its_own`).
         if matches!(
             result,
-            JobResult::Written(_) | JobResult::Failed(JobError::Remote(RemoteError::AlreadyExists))
+            JobResult::Written(..)
+                | JobResult::Failed(JobError::Remote(RemoteError::AlreadyExists))
         ) && let Some(given) = self.sent_again.as_deref_mut()
         {
             given.remove(&job.node());
@@ -441,7 +450,7 @@ impl Executor<'_> {
             (
                 Ctx::Meta { hash, after, .. },
                 Job::Meta { meta, target, .. },
-                JobResult::Written(w),
+                JobResult::Written(w, _),
             ) => self.commit_meta(meta, hash, after, target.as_ref(), w),
             // An earlier try landed, with whatever the file held then: the bytes count as
             // agreed only where the drive's hash is the local one (an edit since goes up).
@@ -561,7 +570,7 @@ impl Executor<'_> {
                     seen,
                     ..
                 },
-                JobResult::Written(written),
+                JobResult::Written(written, ctime_ns),
             ) => {
                 // Hashed on send: the hash of the bytes sent, as the write's answer gives it.
                 let Some(sent) = hash.known().or(written.content) else {
@@ -574,7 +583,11 @@ impl Executor<'_> {
                 // The bytes were just sent: equal even if the hashes use other algorithms.
                 let how = Settle {
                     same_bytes: true,
-                    sent: matches!(hash, SendHash::OnSend(_)).then_some((seen, sent)),
+                    sent: matches!(hash, SendHash::OnSend(_)).then_some(Sent {
+                        seen,
+                        ctime_ns: ctime_ns.unwrap_or(seen.ctime_ns),
+                        hash: sent,
+                    }),
                     ..Settle::node(meta.node)
                 };
                 self.finish_answered(&[(how, answer)])

@@ -15,6 +15,7 @@
 //! 5. **One transaction** updates the `local` rows and marks every node whose local state changed
 //!    as dirty.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use std::time::{Duration, SystemTime};
 
 use hbsync_fileio::{FileIoError, HashAlgorithm, hash_file};
 use hbsync_platform::meta::system_time_ns;
-use hbsync_platform::{EntryKind, FileId, FsFamily, LocalMeta, RelPath, tags};
+use hbsync_platform::{EntryKind, FileId, Fingerprint, FsFamily, LocalMeta, RelPath, tags};
 use hbsync_state::{LocalRow, StateDb, StateError};
 use hbsync_types::{ContentHash, NodeId, NodeKind, Tags};
 
@@ -867,6 +868,9 @@ fn resolve(
 ) -> Result<Plan, StateError> {
     let mut plan = Plan::default();
     let now_ns = system_time_ns(SystemTime::now());
+    // The fingerprints of files hashed here whose own change time isn't the listing's: their
+    // rows take the file's own (at the end), which the next listing shows too.
+    let own: RefCell<HashMap<RelPath, Fingerprint>> = RefCell::default();
     // The hash of what is at `path` now. A large file being written ([`Settle`]) is left
     // unhashed and said so, for a later look, if it `may_wait`: where nothing in this scan
     // depends on its hash (not a hash that tells a move, nor a moved file's bytes).
@@ -889,7 +893,12 @@ fn resolve(
             return None;
         }
         let changed = match hash_file(&path.to_native(root), opts.algorithm) {
-            Ok(h) if h.meta.fingerprint() == meta.fingerprint() => {
+            // As the walk told it; or with another change time where that is no change
+            // ([`hbsync_platform::CHANGE_TIME_TELLS`]): then its row takes the file's own.
+            Ok(h) if meta.fingerprint().unchanged(&h.meta) => {
+                if h.meta.fingerprint() != meta.fingerprint() {
+                    own.borrow_mut().insert(path.clone(), h.meta.fingerprint());
+                }
                 report.hashed += 1;
                 return Some(h.hash);
             }
@@ -1193,6 +1202,14 @@ fn resolve(
         if old.path.name() != new_path.name() || old_parent != new_parent {
             report.moved += 1;
             plan.dirty.push(old.node);
+        }
+    }
+    let own = own.into_inner();
+    if !own.is_empty() {
+        for row in &mut plan.put_rows {
+            if let Some(fingerprint) = own.get(&row.path) {
+                row.fingerprint = *fingerprint;
+            }
         }
     }
     Ok(plan)
