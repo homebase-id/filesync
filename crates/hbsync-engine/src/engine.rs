@@ -986,9 +986,10 @@ impl Engine {
             // What it did before is told all the same (its conflicts: their copies are made):
             // [`Engine::take_unreported`]. Kept only when there is something to tell.
             Err(e) => {
-                // Broken off (the drive out of reach, say) with what it counted not all done:
-                // the sync that tries again goes on with the counts.
-                self.goes_on = self.progress.any_left();
+                // Broken off (the drive out of reach, say) with what it counted not all done,
+                // or itself one that went on (it may have failed before it planned
+                // anything): the sync that tries again goes on with the counts.
+                self.goes_on |= self.progress.any_left();
                 // Refused: the account asks nothing more until the user acts ([`Drive::deny`]).
                 self.drive.latch(e.refusal(), &e);
                 self.drive.hold(e.retry_after());
@@ -1087,10 +1088,11 @@ impl Engine {
             || (report.pending > 0 && !(report.skipped.is_empty() && report.failed.is_empty()));
         // Cut short with work left: the next sync goes on from there, with these counts. By
         // a stop (a pause; where the sweep's end came first too), if what it counted isn't
-        // all done; by its round limit, whatever it did: its pages may hold only what waits
-        // (files sent, to settle once the drive tells them back) with the rest behind them.
+        // all done or pages were still to come; by its round limit, whatever it did: its
+        // pages may hold only what waits (files sent, to settle once the drive tells them
+        // back) with the rest behind them.
         self.goes_on = match report.stopped {
-            true => self.progress.any_left(),
+            true => self.progress.any_left() || (cut && !swept),
             false => cut && report.unfinished,
         };
         if !self.goes_on {
@@ -1110,7 +1112,8 @@ impl Engine {
     }
 
     /// Plans and executes the dirty set, round after round, into `report`. Returns whether a
-    /// sweep ended and where the last one stopped; `None` when a plan reached the held deletes
+    /// sweep ended, whether it was cut short (by the round limit or a stop, not ending by
+    /// itself) and where the last sweep stopped; `None` when a plan reached the held deletes
     /// out of the dirty set: then they are dirty again, and all is to be planned again. A sync
     /// that ends with nothing dirty but held deletes takes those out of the dirty set
     /// ([`crate::held`]).

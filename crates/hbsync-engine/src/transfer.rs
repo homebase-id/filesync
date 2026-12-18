@@ -98,11 +98,13 @@ pub(crate) struct Meter<'a> {
     pub moved: Option<&'a AtomicU64>,
 }
 
-/// One upload's bytes through a [`Meter`], counted for themselves too: an upload has no
-/// resume, so what a try that fails sent is sent again by the next, and comes off the count
-/// of bytes moved (filesync #588: bytes done ran ahead of the total). A download's stay: its
-/// partial file is gone on with (where it isn't, a hash that doesn't fit or a file changed on
-/// the drive meanwhile, they count twice).
+/// One upload's bytes through a [`Meter`], counted for themselves too, so that it ends as
+/// its file's size in the count of bytes moved, or as nothing (filesync #588: bytes done ran
+/// ahead of the total, which holds each file's size once). An upload has no resume: what a
+/// try that fails sent is sent again by the next. And what is sent isn't the file's size to
+/// the byte (encrypted, up to a block more). A download's bytes stay as they came: its
+/// partial file is gone on with (where it isn't, a hash that doesn't fit or a file changed
+/// on the drive meanwhile, they count twice).
 struct OneUpload<'a> {
     meter: &'a Meter<'a>,
     sent: AtomicU64,
@@ -116,10 +118,12 @@ impl Pace for OneUpload<'_> {
 }
 
 impl OneUpload<'_> {
-    /// The try failed: none of its bytes count as moved.
-    fn failed(&self) {
+    /// The try ended: its bytes count as `size`, whatever it sent.
+    fn ended_as(&self, size: u64) {
         if let Some(moved) = self.meter.moved {
-            moved.fetch_sub(self.sent.load(Ordering::Relaxed), Ordering::Relaxed);
+            let sent = self.sent.load(Ordering::Relaxed);
+            moved.fetch_add(size.saturating_sub(sent), Ordering::Relaxed);
+            moved.fetch_sub(sent.saturating_sub(size), Ordering::Relaxed);
         }
     }
 }
@@ -581,9 +585,12 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
                 pace: Some(&sent),
             });
             let written = write(remote, meta, target.as_ref(), *from, upload);
-            if written.is_err() {
-                sent.failed();
-            }
+            sent.ended_as(match &written {
+                // The file's bytes are on the drive: by this try, by an earlier one this
+                // one found there, or on their way to another identity's. None is sent again.
+                Ok(_) | Err(RemoteError::AlreadyExists | RemoteError::OnItsWay { .. }) => *size,
+                Err(_) => 0,
+            });
             match written {
                 // Its change time from before the read: one that moved while it was read
                 // (its bytes with it, maybe) differs from the row's at the next scan.

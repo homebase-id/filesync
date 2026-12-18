@@ -743,21 +743,19 @@ impl<'a> Executor<'a> {
         let node = op.node();
         // What was counted for what the operation lets go, with what is below it, isn't to
         // do any more.
-        match op {
+        let below: Option<&[NodeId]> = match op {
             Op::LocalDelete { subtree, .. }
             | Op::Forget { subtree, .. }
-            | Op::LocalEvict { subtree, .. } => self
-                .progress
-                .done_otherwise(subtree.iter().copied().filter(|n| *n != node)),
-            _ => {}
+            | Op::LocalEvict { subtree, .. } => Some(subtree),
+            Op::LocalDetach { .. } => Some(&[]),
+            _ => None,
+        };
+        if let Some(below) = below {
+            // (A delete's own count among them: done so, like the rest.)
+            self.progress
+                .done_otherwise(below.iter().copied().chain([node]));
         }
         let Some(kind) = activity::kind_of(op) else {
-            if matches!(
-                op,
-                Op::Forget { .. } | Op::LocalEvict { .. } | Op::LocalDetach { .. }
-            ) {
-                self.progress.done_otherwise([node]);
-            }
             return Ok(());
         };
         self.progress.done(node, kind);

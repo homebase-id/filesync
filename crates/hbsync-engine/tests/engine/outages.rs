@@ -614,6 +614,31 @@ fn a_failed_sync_is_gone_on_with_its_counts() -> R {
     Ok(())
 }
 
+/// A sync that goes on and fails before it plans anything (the drive out of reach as it
+/// starts) leaves the counts to the one after it (#588).
+#[test]
+fn a_sync_that_goes_on_and_fails_at_once_keeps_the_counts() -> R {
+    let server = server();
+    let mut a = Client::with_config(&server, "a", |cfg| {
+        cfg.batch = 2;
+        cfg.max_rounds = 1;
+    })?;
+    for i in 0..4 {
+        a.write(&format!("f{i}.txt"), "0123456789")?;
+    }
+    a.engine.scan_local()?;
+    a.engine.sync_once("2026-12-18")?;
+    assert!(a.engine.goes_on());
+    a.remote.faults().denied = true;
+    assert!(a.engine.sync_once("2026-12-18").is_err());
+    assert!(a.engine.goes_on(), "all it counted is done, and it goes on");
+    a.remote.faults().denied = false;
+    a.engine.sync_once("2026-12-18")?;
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (4, 4));
+    Ok(())
+}
+
 /// An upload has no resume: what a try that broke off sent comes off the bytes done, which
 /// its next try sends again, so they never run ahead of the total (#588).
 #[test]
