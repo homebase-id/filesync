@@ -2,6 +2,7 @@
 //! changes of one kind in one folder taken together.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -36,7 +37,7 @@ pub struct Counters {
     pub files_total: AtomicU64,
     pub bytes_done: AtomicU64,
     pub bytes_total: AtomicU64,
-    /// What the totals hold already, by node ([`Counted`]): started over with them.
+    /// What the totals hold that isn't done, by node ([`Counted`]): started over with them.
     pub(crate) counted: Mutex<Counted>,
     /// Moves whenever the recent list changes, for as long as these counters live (never
     /// started over; no count of anything: an entry listed by itself and again in a group
@@ -54,6 +55,12 @@ impl Counters {
         ] {
             n.store(0, Ordering::Relaxed);
         }
+        self.forget();
+    }
+
+    /// Frees what the totals are counted by: for a sync's end, when the next one won't go on
+    /// with them (it starts them over).
+    pub(crate) fn forget(&self) {
         *crate::lock(&self.counted) = Counted::default();
     }
 
@@ -68,45 +75,41 @@ impl Counters {
     }
 }
 
-/// What a sync's totals hold, by node: each file and its bytes once, however many rounds plan
-/// it (a sync plans its dirty nodes page by page, round after round, and what a round leaves
-/// undone is planned again by a later one: filesync #588), till it is done; one planned again
-/// after that is new work, counted again. 20 to 40 bytes a node the sync has something to
-/// show for (18 a pair, in a table up to half empty), freed when the counters start over.
+/// What a sync's totals hold and isn't done yet, by node, with whether its bytes are in
+/// them: each file and its bytes once, however many rounds plan it (a sync plans its dirty
+/// nodes page by page, round after round, and what a round leaves undone is planned again by
+/// a later one: filesync #588). A node done is forgotten: planned again after that, it is
+/// new work, counted again. So it holds what is planned and not done: a page's nodes and
+/// what is stuck, 17 bytes a node in a table up to half empty.
 #[derive(Debug, Default)]
-pub(crate) struct Counted(HashMap<NodeId, Seen>);
-
-#[derive(Debug, Default, Clone, Copy)]
-struct Seen {
-    /// Its bytes are in the total.
-    bytes: bool,
-    /// It was done since it was counted.
-    done: bool,
-}
+pub(crate) struct Counted(HashMap<NodeId, bool>);
 
 impl Counted {
-    /// Whether `node`, planned now, is one more file for the total: not in it yet, or done
+    /// Whether `node`, planned now, is one more file for the total: not in it, or done
     /// since it was counted.
     pub(crate) fn file(&mut self, node: NodeId) -> bool {
-        match self.0.insert(node, Seen::default()) {
-            Some(seen) if !seen.done => {
-                self.0.insert(node, seen);
-                false
+        match self.0.entry(node) {
+            Entry::Vacant(new) => {
+                new.insert(false);
+                true
             }
-            _ => true,
+            Entry::Occupied(_) => false,
         }
     }
 
-    /// Whether `node`'s bytes are still to be added to the total.
+    /// Whether `node`'s bytes are still to be added to the total. Not those of a node that
+    /// isn't counted as a file ([`Counted::file`] comes first: every transfer shows,
+    /// [`kind_of`]): it was done since, by another operation of the same plan, and its bytes
+    /// were counted with the plan.
     pub(crate) fn bytes(&mut self, node: NodeId) -> bool {
-        !std::mem::replace(&mut self.0.entry(node).or_default().bytes, true)
+        self.0
+            .get_mut(&node)
+            .is_some_and(|bytes| !std::mem::replace(bytes, true))
     }
 
     /// Whether `node`, done now, is one more file done: counted, and not done since.
     pub(crate) fn done(&mut self, node: NodeId) -> bool {
-        self.0
-            .get_mut(&node)
-            .is_some_and(|seen| !std::mem::replace(&mut seen.done, true))
+        self.0.remove(&node).is_some()
     }
 }
 

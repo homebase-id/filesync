@@ -1048,7 +1048,7 @@ impl Engine {
         self.held.start(&mut self.db)?;
         // Once more if a plan reached the held deletes out of the dirty set: then they are
         // dirty again (and none out, so it ends).
-        let (swept, after) = loop {
+        let (swept, cut, after) = loop {
             if let Some(after) = self.sweep(date, report)? {
                 break after;
             }
@@ -1081,7 +1081,11 @@ impl Engine {
         }
         report.unfinished = !swept
             || (report.pending > 0 && !(report.skipped.is_empty() && report.failed.is_empty()));
-        self.goes_on &= report.unfinished;
+        // Cut short with work left: the next sync goes on from there, with these counts.
+        self.goes_on = cut && report.unfinished;
+        if !self.goes_on {
+            self.progress.forget();
+        }
         if report.ops_done > 0 || report.feed.deleted > 0 {
             // Ids of nodes gone everywhere.
             self.db.write(|s| s.account().collect_nodes())?;
@@ -1104,7 +1108,7 @@ impl Engine {
         &mut self,
         date: &str,
         report: &mut SyncReport,
-    ) -> Result<Option<(bool, Option<DirtyCursor>)>, EngineError> {
+    ) -> Result<Option<(bool, bool, Option<DirtyCursor>)>, EngineError> {
         let (guarding, mut counts, computer) =
             self.held
                 .begin_sweep(&mut self.db, self.cfg.guard, &self.cfg.folder.scope)?;
@@ -1133,6 +1137,8 @@ impl Engine {
         // sync's): only such a one settles what is held.
         let mut whole = after.is_none();
         let mut swept = false;
+        // Whether it ends cut short (the round limit, a stop), not by itself.
+        let mut cut = false;
         self.own_pages.new_sweep();
         // The nodes pages of their own planned this sweep, by row id (8 bytes a node), sorted.
         let mut planned_own: Vec<i64> = Vec::new();
@@ -1159,7 +1165,6 @@ impl Engine {
                 let page = std::mem::take(&mut hold_out);
                 if !progress {
                     settled = whole.then_some(page);
-                    self.goes_on = false;
                     break;
                 }
                 progress = false;
@@ -1168,9 +1173,7 @@ impl Engine {
             }
             if !go {
                 report.stopped |= stop;
-                // Cut short: with work left ([`SyncReport::unfinished`], decided at the
-                // sync's end), the next sync goes on from here.
-                self.goes_on = true;
+                cut = true;
                 break;
             }
             // What a page waits for (a folder it waits for with its dirty subtree; a clash
@@ -1254,7 +1257,7 @@ impl Engine {
         {
             self.hold_out(page, &opts)?;
         }
-        Ok(Some((swept, after)))
+        Ok(Some((swept, cut, after)))
     }
 
     /// The next page of its own ([`crate::pages::OwnPages::next`]): one planned whole, more
