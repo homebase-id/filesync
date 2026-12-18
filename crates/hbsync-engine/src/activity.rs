@@ -165,7 +165,8 @@ impl Counters {
     /// `nodes` are as they should be without the operations counted for them (an upload
     /// that landed though its answer was lost, settled by a later plan; what this device
     /// stopped syncing, with what is below it): they are done, with their bytes. An upload's
-    /// are all still to count (a failed try's come off, [`crate::transfer`]); a download's
+    /// are all still to count (those of a try that failed, or that left it on its way to
+    /// another identity's drive, come off: [`crate::transfer`]); a download's
     /// that came before it broke off count twice so (bytes done run ahead, which is shown
     /// as the total). One lock, and none where nothing is counted: every file sent is
     /// settled by a later plan.
@@ -184,6 +185,17 @@ impl Counters {
         }
         self.files_done.fetch_add(files, Ordering::Relaxed);
         self.bytes_done.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// `node`'s `kind` isn't to do any more and nothing stands for it done: its upload goes
+    /// on under another node (a conflict copy, an id of its own), counted there. It comes off
+    /// the totals.
+    pub(crate) fn dropped(&self, node: NodeId, kind: SyncedKind) {
+        if let Some(bytes) = crate::lock(&self.counted).0.remove(&(node, kind)) {
+            self.files_total.fetch_sub(1, Ordering::Relaxed);
+            self.bytes_total
+                .fetch_sub(bytes.unwrap_or(0), Ordering::Relaxed);
+        }
     }
 
     /// Whether anything counted isn't done.
@@ -330,6 +342,10 @@ mod tests {
         assert_eq!(c.get().bytes_total, 25);
         plan();
         assert_eq!((c.get().files_total, c.get().bytes_total), (4, 35));
+        // Its upload goes on under another node: off the totals, once.
+        c.dropped(node, up);
+        c.dropped(node, up);
+        assert_eq!((c.get().files_total, c.get().bytes_total), (3, 25));
     }
 
     fn entry(kind: SyncedKind, path: &str, bytes: u64) -> Synced {

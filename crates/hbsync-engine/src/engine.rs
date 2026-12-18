@@ -986,10 +986,10 @@ impl Engine {
             // What it did before is told all the same (its conflicts: their copies are made):
             // [`Engine::take_unreported`]. Kept only when there is something to tell.
             Err(e) => {
-                // Broken off (the drive out of reach, say) with what it counted not all done,
-                // or itself one that went on (it may have failed before it planned
-                // anything): the sync that tries again goes on with the counts.
-                self.goes_on |= self.progress.any_left();
+                // Broken off (the drive out of reach, say), not ended by itself: the sync
+                // that tries again goes on with the counts, if this one counted anything or
+                // itself went on (it may have failed before it planned anything).
+                self.goes_on |= self.progress.get().files_total > 0;
                 // Refused: the account asks nothing more until the user acts ([`Drive::deny`]).
                 self.drive.latch(e.refusal(), &e);
                 self.drive.hold(e.retry_after());

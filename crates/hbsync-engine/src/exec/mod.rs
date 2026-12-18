@@ -755,6 +755,11 @@ impl<'a> Executor<'a> {
             self.progress
                 .done_otherwise(below.iter().copied().chain([node]));
         }
+        // (Its upload goes on under the new node, counted there.)
+        if let Op::LocalFork { .. } = op {
+            self.progress
+                .dropped(node, hbsync_types::activity::SyncedKind::Uploaded);
+        }
         let Some(kind) = activity::kind_of(op) else {
             return Ok(());
         };

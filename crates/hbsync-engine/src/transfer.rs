@@ -25,6 +25,9 @@ use hbsync_remote::{
     Answers, BATCH_FILES, ErrorClass, NodeMeta, Pace, Planned, Remote, RemoteError, Upload,
 };
 use hbsync_types::activity::SyncedKind;
+
+#[cfg(doc)]
+use crate::activity::Counters;
 use hbsync_types::{ContentHash, NodeId, RemoteFileId, Target, Written};
 
 use crate::policy::{InRun, policy};
@@ -586,9 +589,10 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
             });
             let written = write(remote, meta, target.as_ref(), *from, upload);
             sent.ended_as(match &written {
-                // The file's bytes are on the drive: by this try, by an earlier one this
-                // one found there, or on their way to another identity's. None is sent again.
-                Ok(_) | Err(RemoteError::AlreadyExists | RemoteError::OnItsWay { .. }) => *size,
+                // The file's bytes are on the drive: by this try, or by an earlier one this
+                // one found there. (One on its way to another identity's drive counts when
+                // it has landed: asked again then, or settled, [`Counters::done_otherwise`].)
+                Ok(_) | Err(RemoteError::AlreadyExists) => *size,
                 Err(_) => 0,
             });
             match written {
