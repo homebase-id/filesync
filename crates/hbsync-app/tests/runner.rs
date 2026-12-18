@@ -294,6 +294,23 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> R {
     Ok(())
 }
 
+/// Deletes the files `names` of `root` so that one sync has them all: paused meanwhile, and
+/// for a moment after (the watcher's batches are recorded as they come, each 300 ms after
+/// its last event). Deleted while it synced, a stall of the loop past those 300 ms gave the
+/// first of them to a sync alone: under the guard's limit, they went from the drive, and the
+/// count the test waits for never came (a Windows runner, 2026-12-18: "timed out waiting
+/// until the deletes are held").
+fn delete_in_one_sync(handle: &Handle, root: &Path, names: impl IntoIterator<Item = String>) -> R {
+    handle.send(Command::Pause(Pause::UNTIL_RESUMED));
+    wait_until("it is paused", || handle.status().state == State::Paused)?;
+    for name in names {
+        std::fs::remove_file(root.join(name))?;
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    handle.send(Command::Resume);
+    Ok(())
+}
+
 fn on_server(server: &Arc<Mutex<FakeServer>>, name: &str) -> bool {
     live_names(server).iter().any(|n| n == name)
 }
@@ -639,9 +656,7 @@ fn held_deletes_go_through_once_confirmed_as_shown() -> R {
     }
     wait_until("all 60 are up", || live_names(&server).len() == 60)?;
     a.wait_idle()?;
-    for i in 0..60 {
-        std::fs::remove_file(a.root.join(format!("f{i:02}.txt")))?;
-    }
+    delete_in_one_sync(&a.handle, &a.root, (0..60).map(|i| format!("f{i:02}.txt")))?;
     wait_until("the deletes are held", || {
         a.status().held_deletes.is_some_and(|h| h.here == 60)
     })?;
@@ -684,9 +699,7 @@ fn an_answer_is_refused_while_the_folder_is_gone() -> R {
     }
     wait_until("all 60 are up", || live_names(&server).len() == 60)?;
     a.wait_idle()?;
-    for i in 0..60 {
-        std::fs::remove_file(a.root.join(format!("f{i:02}.txt")))?;
-    }
+    delete_in_one_sync(&a.handle, &a.root, (0..60).map(|i| format!("f{i:02}.txt")))?;
     wait_until("the deletes are held", || {
         a.status().held_deletes.is_some_and(|h| h.here == 60)
     })?;
@@ -739,9 +752,7 @@ fn held_deletes_put_back_come_back() -> R {
     }
     wait_until("all 60 are up", || live_names(&server).len() == 60)?;
     a.wait_idle()?;
-    for i in 0..60 {
-        std::fs::remove_file(a.root.join(format!("f{i:02}.txt")))?;
-    }
+    delete_in_one_sync(&a.handle, &a.root, (0..60).map(|i| format!("f{i:02}.txt")))?;
     wait_until("the deletes are held", || {
         a.status().held_deletes.is_some_and(|h| h.here == 60)
     })?;
@@ -751,7 +762,10 @@ fn held_deletes_put_back_come_back() -> R {
     std::thread::sleep(Duration::from_millis(500));
     assert!(!a.root.join("f59.txt").exists(), "put back while paused");
     a.handle.send(Command::Resume);
-    wait_until("they are back", || a.root.join("f59.txt").exists())?;
+    // All of them: they come back in no promised order (#580).
+    wait_until("they are back", || {
+        (0..60).all(|i| a.root.join(format!("f{i:02}.txt")).exists())
+    })?;
     wait_until("nothing is held", || a.status().held_deletes.is_none())?;
     assert_eq!(live_names(&server).len(), 60, "nothing was deleted");
     assert_eq!(std::fs::read_to_string(a.root.join("f07.txt"))?, "7");
@@ -834,9 +848,7 @@ fn an_answer_during_a_sync_that_holds_more_covers_what_was_shown() -> R {
         std::fs::write(root.join(format!("f{i:03}.txt")), i.to_string())?;
     }
     wait_until("all 150 are up", || live_names(&server).len() == 150)?;
-    for i in 0..60 {
-        std::fs::remove_file(root.join(format!("f{i:03}.txt")))?;
-    }
+    delete_in_one_sync(&handle, &root, (0..60).map(|i| format!("f{i:03}.txt")))?;
     wait_until("the deletes are held", || {
         handle.status().held_deletes.is_some_and(|h| h.here == 60)
     })?;
@@ -887,9 +899,7 @@ fn an_answer_during_a_sync_holding_the_same_isnt_shown_again() -> R {
         std::fs::write(root.join(format!("f{i:02}.txt")), i.to_string())?;
     }
     wait_until("all 60 are up", || live_names(&server).len() == 60)?;
-    for i in 0..60 {
-        std::fs::remove_file(root.join(format!("f{i:02}.txt")))?;
-    }
+    delete_in_one_sync(&handle, &root, (0..60).map(|i| format!("f{i:02}.txt")))?;
     wait_until("the deletes are held", || {
         handle.status().held_deletes.is_some_and(|h| h.here == 60)
     })?;
