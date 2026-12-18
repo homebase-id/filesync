@@ -2851,6 +2851,62 @@ fn a_folder_let_go_here_keeps_its_base_while_what_waits_has_its_below_it() {
     assert!(sim.local_paths(1).is_empty(), "{:?}", sim.local_paths(1));
 }
 
+/// So it is for a file left out for its name on an identity's own drive (§8a; #612). The top
+/// `c.txt` waits (moved by a newer client into a folder no client reads) and c1 still has
+/// it. c1 deletes `b`; c0, its own `c.txt` gone, moves `b/c.txt` to the top and renames `b`
+/// to `d`, a name c1 ignores. On c1 the drive's `c.txt` is under the name that what waits
+/// holds: left out, its base in `b`, which c1 has let go, so `b`'s base stays (the oracle let
+/// it stay only for what waits, and called c1's base not settled). Renamed on the drive to
+/// a free name (`b`, by now), the file comes down, and the folder's base goes.
+#[test]
+fn a_folder_let_go_here_keeps_its_base_for_a_file_left_out_for_a_waiting_name() {
+    use super::{act, add_to, settle, top};
+    use Action::*;
+    let mut sim = Sim::new(2);
+    let parent = top(&sim, 0);
+    sim.run(&[act(0, CreateFolder { parent, name: 1 })]);
+    let parent = top(&sim, 0);
+    sim.run(&[act(0, CreateFile { parent, name: 3 })]);
+    add_to(&mut sim, 0, "b", 3);
+    settle(&mut sim);
+    let (b, file, held) = (
+        sim.item(1, "b").expect("b"),
+        sim.item(1, "b/c.txt").expect("b/c.txt"),
+        sim.item(1, "c.txt").expect("c.txt"),
+    );
+    sim.run(&[act(0, NewerFolder { name: 0 })]);
+    let (pick, folder) = sim.newer_move_picks(held, "a").expect("on the drive");
+    sim.run(&[act(0, IntoNewer { pick, folder })]);
+    settle(&mut sim);
+    let node = sim.pick(1, b, false).expect("on c1");
+    sim.run(&[act(1, Delete { node })]);
+    let node = sim.pick(0, held, false).expect("on c0");
+    sim.run(&[act(0, Delete { node })]);
+    for (node, name) in [(file, 3), (b, 5)] {
+        let (node, parent) = (sim.pick(0, node, false).expect("on c0"), top(&sim, 0));
+        sim.run(&[act(0, Move { node, parent, name })]);
+    }
+    settle(&mut sim);
+    assert_eq!(sim.local_paths(1), ["c.txt"], "what waits, alone");
+    assert_eq!(sim.local_hash(1, file), None, "left out");
+    assert!(sim.planned(1).is_empty(), "{:?}", sim.planned(1));
+    assert!(sim.base_tags(1, b).is_some(), "the folder's base stays");
+    assert!(sim.base_tags(1, file).is_some(), "with the file's below it");
+    let (node, parent) = (sim.pick(0, file, false).expect("on c0"), top(&sim, 0));
+    sim.run(&[act(
+        0,
+        Move {
+            node,
+            parent,
+            name: 1,
+        },
+    )]);
+    settle(&mut sim);
+    assert_eq!(sim.local_paths(1), ["b", "c.txt"]);
+    assert_eq!(sim.local_hash(1, file), sim.drive_hash(file));
+    assert!(sim.base_tags(1, b).is_none(), "forgotten");
+}
+
 /// Seed fed34a63 (`a_member_in_pages_that_crash_has_what_is_shared_with_it`, pages of 1; #520),
 /// the two computers alone: client 0 has `d/a` synced and `d/a/a`, a file it made and sent,
 /// the answer lost in a crash (no base of it here). On the drive another writer moves `d`
