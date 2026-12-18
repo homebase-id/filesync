@@ -709,12 +709,23 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   elsewhere, doesn't let through the rest of what they held); the synced files stay as counted
   for the sweep, but where nothing was dirty at the start they are counted there, so a change
   marked meanwhile is never judged against no synced files. The synced files are a count
-  of the base (a scan, 2 ms at 20k files) that each connection keeps in memory while nothing
+  of the base that each connection keeps in memory while nothing
   can have changed it: no other connection committed since (`data_version`) and it wrote no
   base row. A sync while a file waiting for its hash keeps the dirty set busy reads it for
-  nothing; one after its own downloads or uploads counts again, once per sweep. (A row kept on
+  nothing; one after its own downloads or uploads counts again, once per sweep. The count
+  reads the index `base_parent` alone, which holds each row's kind for it: some 20 bytes an
+  entry, of every folder of the account (0.4 MB at 20,000 synced items, 2.7 MB and 5 ms at
+  135,000). Read through that index to each row for its kind, as it was, it cost more than
+  the DB's size at every sync with work (172 MB on a PC with a 105 MB DB: filesync #595).
+  What a folder's removal took along is read from Recently deleted outwards (nothing while
+  nothing is dirty or that is empty; else its folders, from an index of them alone: an
+  entry per removed folder, a page (5 kB) more in the WAL for a folder's removal committed
+  alone, none per file; 0.7 MB read at 100,000 removed items, 16 MB without it), not from every live node
+  of the account (15 MB at 100,000). A sync of one change reads 1.4 to 1.7 MB at 20,000
+  files with both, 8.6 MB before. (A row kept on
   disk by triggers cost a page, 4 KB, more in the WAL per file a commit added: 8.5 MB on a
-  create of 2,067 files.)
+  create of 2,067 files; an index of one folder's files alone would cost the same page, and
+  read that folder's entries only.)
   What is held as every synced file earlier in the sync stays held with the new counts (engine:
   `a_wipe_marked_right_after_the_counts_is_still_held`,
   `a_wipe_marked_after_the_counts_beside_a_dirty_file_is_still_held`,

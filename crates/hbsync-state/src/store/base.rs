@@ -56,11 +56,12 @@ impl ReadTx<'_> {
     }
 
     /// Number of file (not folder) nodes in the base; the mass-delete guard's denominator.
-    /// A scan of the base (every folder's rows), which a read keeps for the connection
-    /// (`FileCount`): used again while no other connection committed and this one wrote no
-    /// base row. A write counts afresh.
+    /// A scan of the index `base_parent` (every folder's entries, not the rows:
+    /// [`BASE_FILE_COUNT`]), which a read keeps for the connection (`FileCount`): used
+    /// again while no other connection committed and this one wrote no base row. A write
+    /// counts afresh.
     pub fn base_file_count(&self) -> Result<u64> {
-        let count = || self.count("SELECT COUNT(*) FROM base WHERE folder = $F AND kind = 0");
+        let count = || self.count(BASE_FILE_COUNT);
         let Some(files) = self.files else {
             return count();
         };

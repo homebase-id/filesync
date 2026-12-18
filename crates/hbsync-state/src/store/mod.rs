@@ -440,6 +440,9 @@ const BASE_SELECT: &str = "SELECT n.uuid, p.uuid, b.name, b.kind, b.hash, b.size
      b.executable, b.remote_file_id, b.version_tag, b.content_state, b.local_name, b.local_hash, \
      b.tags FROM base b JOIN nodes n ON n.id = b.id AND b.folder = $F \
      JOIN nodes p ON p.id = b.parent";
+/// A folder's base files, counted. Every column it names is in the index `base_parent`, so it
+/// reads that alone (`the_base_file_count_reads_the_index_alone`).
+const BASE_FILE_COUNT: &str = "SELECT COUNT(*) FROM base WHERE folder = $F AND kind = 0";
 /// A removed row has no `changed_at` of its own: its removal is its last write.
 const REMOVED_SELECT: &str = "SELECT file_id, version_tag, node, parent, kind, name, hash, size, \
      mtime_ms, executable, content_extra, token, NULL, 0, removed_at, seq FROM removed";
