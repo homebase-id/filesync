@@ -741,10 +741,22 @@ impl<'a> Executor<'a> {
     /// the path of an item it removed, taken before it ran (its rows may be gone now).
     fn record(&mut self, op: &Op, gone: Option<String>, no_bytes: bool) -> Result<(), StateError> {
         let node = op.node();
+        // What was counted for what the operation lets go, with what is below it, isn't to
+        // do any more.
+        match op {
+            Op::LocalDelete { subtree, .. }
+            | Op::Forget { subtree, .. }
+            | Op::LocalEvict { subtree, .. } => self
+                .progress
+                .done_otherwise(subtree.iter().copied().filter(|n| *n != node)),
+            _ => {}
+        }
         let Some(kind) = activity::kind_of(op) else {
-            // What was counted for the node and isn't to do any more.
-            if matches!(op, Op::Settle { .. } | Op::Forget { .. }) {
-                self.progress.done_otherwise(node);
+            if matches!(
+                op,
+                Op::Forget { .. } | Op::LocalEvict { .. } | Op::LocalDetach { .. }
+            ) {
+                self.progress.done_otherwise([node]);
             }
             return Ok(());
         };

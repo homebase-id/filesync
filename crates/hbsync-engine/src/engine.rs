@@ -1086,14 +1086,13 @@ impl Engine {
         report.unfinished = !swept
             || (report.pending > 0 && !(report.skipped.is_empty() && report.failed.is_empty()));
         // Cut short with work left: the next sync goes on from there, with these counts. By
-        // its round limit, if it did something (one that did nothing isn't an upload under
-        // way: a dirty set that stays would keep the counts for good); by a stop (a pause),
-        // whatever it did.
-        self.goes_on = cut
-            && match report.stopped {
-                true => report.pending > 0,
-                false => report.unfinished && report.ops_done > 0,
-            };
+        // a stop (a pause; where the sweep's end came first too), if what it counted isn't
+        // all done; by its round limit, whatever it did: its pages may hold only what waits
+        // (files sent, to settle once the drive tells them back) with the rest behind them.
+        self.goes_on = match report.stopped {
+            true => self.progress.any_left(),
+            false => cut && report.unfinished,
+        };
         if !self.goes_on {
             self.progress.forget();
         }

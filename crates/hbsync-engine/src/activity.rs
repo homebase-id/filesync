@@ -162,12 +162,26 @@ impl Counters {
         }
     }
 
-    /// `node` is as it should be without the operations counted for it (an upload that
-    /// landed though its answer was lost, settled by a later plan; an item this device
-    /// stopped syncing): they are done, with their bytes, which nothing moved since they
-    /// were counted (a failed upload's come off the count, [`crate::transfer`]).
-    pub(crate) fn done_otherwise(&self, node: NodeId) {
-        let (files, bytes) = crate::lock(&self.counted).done_otherwise(node);
+    /// `nodes` are as they should be without the operations counted for them (an upload
+    /// that landed though its answer was lost, settled by a later plan; what this device
+    /// stopped syncing, with what is below it): they are done, with their bytes. An upload's
+    /// are all still to count (a failed try's come off, [`crate::transfer`]); a download's
+    /// that came before it broke off count twice so (bytes done run ahead, which is shown
+    /// as the total). One lock, and none where nothing is counted: every file sent is
+    /// settled by a later plan.
+    pub(crate) fn done_otherwise(&self, nodes: impl IntoIterator<Item = NodeId>) {
+        let (mut files, mut bytes) = (0, 0);
+        {
+            let mut counted = crate::lock(&self.counted);
+            if counted.0.is_empty() {
+                return;
+            }
+            for node in nodes {
+                let (f, b) = counted.done_otherwise(node);
+                files += f;
+                bytes += b;
+            }
+        }
         self.files_done.fetch_add(files, Ordering::Relaxed);
         self.bytes_done.fetch_add(bytes, Ordering::Relaxed);
     }
@@ -307,7 +321,7 @@ mod tests {
         c.planned([(node, up)].into_iter());
         assert_eq!((c.get().files_done, c.get().files_total), (1, 2));
         // Settled without its upload: done, with its bytes.
-        c.done_otherwise(node);
+        c.done_otherwise([node]);
         assert_eq!((c.get().files_done, c.get().bytes_done), (2, 25));
         assert!(!c.any_left());
         // Done, it isn't sized (its bytes were counted with its plan); planned again, it is

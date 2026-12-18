@@ -101,7 +101,8 @@ pub(crate) struct Meter<'a> {
 /// One upload's bytes through a [`Meter`], counted for themselves too: an upload has no
 /// resume, so what a try that fails sent is sent again by the next, and comes off the count
 /// of bytes moved (filesync #588: bytes done ran ahead of the total). A download's stay: its
-/// partial file is gone on with.
+/// partial file is gone on with (where it isn't, a hash that doesn't fit or a file changed on
+/// the drive meanwhile, they count twice).
 struct OneUpload<'a> {
     meter: &'a Meter<'a>,
     sent: AtomicU64,

@@ -530,6 +530,54 @@ fn a_stopped_sync_is_gone_on_with_its_counts() -> R {
     Ok(())
 }
 
+/// A pause the sync notices on its sweep's last page, before that page did anything, is
+/// gone on with too (#588): the sweep ends there with nothing done, which doesn't hide the
+/// stop.
+#[test]
+fn a_sync_stopped_before_its_last_page_began_is_gone_on_with() -> R {
+    use hbsync_engine::testkit::AfterPlan;
+    let server = server();
+    // Stopped once the second page (the sweep's last) is planned: counted, nothing of it done.
+    let stop = Arc::new(AtomicBool::new(false));
+    let hook = {
+        let (stop, plans) = (Arc::clone(&stop), AtomicUsize::new(0));
+        AfterPlan(Arc::new(move || {
+            if plans.fetch_add(1, Ordering::SeqCst) == 1 {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }))
+    };
+    // A page of two a sync: the first sync sends two files and is cut by its round limit.
+    let mut a = Client::with_config(&server, "a", move |cfg| {
+        cfg.batch = 2;
+        cfg.max_rounds = 1;
+        cfg.after_plan = Some(hook.clone());
+    })?;
+    for i in 0..3 {
+        a.write(&format!("f{i}.txt"), "0123456789")?;
+    }
+    a.engine.set_stop(Arc::clone(&stop));
+    a.engine.scan_local()?;
+    a.engine.sync_once("2026-12-18")?;
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert!(report.stopped && report.ops_done == 0, "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (2, 3));
+    assert!(a.engine.goes_on());
+
+    // Resumed: the third file goes up, after a sync whose page holds the first two (sent,
+    // nothing to do for them yet), and all three are in the counts.
+    stop.store(false, Ordering::SeqCst);
+    for _ in 0..10 {
+        if a.engine.sync_once("2026-12-18")?.ops_done > 0 {
+            break;
+        }
+    }
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (3, 3));
+    Ok(())
+}
+
 /// A sync that fails part way (the drive out of reach, the login refused) is tried again by
 /// one that goes on with its counts (#588).
 #[test]
