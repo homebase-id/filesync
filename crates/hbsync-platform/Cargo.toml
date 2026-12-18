@@ -20,8 +20,10 @@ unicode-normalization = "0.1.25"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Finder's tags attribute.
 [target.'cfg(target_os = "macos")'.dependencies]
+# Finder's sidebar (the version the keyring store uses).
+core-foundation = "0.10"
+# Finder's tags attribute.
 plist = { version = "1.7", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

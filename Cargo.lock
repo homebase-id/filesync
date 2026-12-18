@@ -1743,6 +1743,7 @@ name = "hbsync-platform"
 version = "0.51.2"
 dependencies = [
  "caseless",
+ "core-foundation",
  "filetime",
  "libc",
  "plist",

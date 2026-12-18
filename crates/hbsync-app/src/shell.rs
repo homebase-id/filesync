@@ -1,14 +1,17 @@
 //! The synced folder in the file manager: the Filesync icon on it, and a place in the sidebar
-//! (Windows: Explorer's navigation pane, `nav_pane`; Linux: GTK bookmarks and KDE places;
-//! Finder's sidebar has no public interface). The shortcut is made once per folder (a note in
-//! the state folder for each), so one the user removed stays removed; the icon again when a version
-//! brings another. Its folder of shares (what other identities share, sync semantics §13) has
+//! (Windows: Explorer's navigation pane, `nav_pane`; macOS: Finder's favourites,
+//! `finder_sidebar`; Linux: GTK bookmarks and KDE places). The shortcut is made once per folder
+//! (a note in the state folder for each), so one the user removed stays removed; the icon again
+//! when a version brings another. Its folder of shares (what other identities share, sync semantics §13) has
 //! an icon of its own, and no shortcut: it is in the main folder. Undone when the folder is
 //! unlinked. All best effort: a file manager that doesn't take it is no failure.
 
 use std::path::{Path, PathBuf};
 
 use crate::{Identity, Paths};
+
+/// The folder's name in the file manager's sidebar.
+const NAME: &str = "Homebase";
 
 /// A folder's icon, as each OS wants it.
 #[derive(Debug, Clone, Copy)]
@@ -25,8 +28,13 @@ pub struct Icons<'a> {
 /// The note that `folder` is decorated, holding the hash of the icon it got (empty when that
 /// failed): `folder-decorated-<hash of the folder's path>`.
 fn note(paths: &Paths, folder: &Path) -> PathBuf {
+    note_of(paths, "folder-decorated", folder)
+}
+
+/// A note of `kind` about `folder` in the state folder: `<kind>-<hash of the folder's path>`.
+fn note_of(paths: &Paths, kind: &str, folder: &Path) -> PathBuf {
     let key = hbsync_platform::fnv::fnv1a64(folder.to_string_lossy().as_bytes());
-    paths.state.join(format!("folder-decorated-{key:016x}"))
+    paths.state.join(format!("{kind}-{key:016x}"))
 }
 
 /// What a folder's note (`None`: none yet) says is still to do with the icon hashed to `key`:
@@ -88,7 +96,7 @@ fn is_main(paths: &Paths, folder: &Path, identity: &Identity) -> bool {
 
 /// Whether `folder` is known to be no one's main folder any more: the config read, and the
 /// folder not in it as one (a config that can't be read for a moment says nothing).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn unlinked(paths: &Paths, folder: &Path) -> bool {
     match crate::Config::load(&paths.config_file()) {
         Ok(None) => true,
@@ -128,9 +136,7 @@ pub fn decorate(paths: &Paths, folder: &Path, identity: &Identity, icons: Icons<
         done.is_ok()
     };
     #[cfg(not(windows))]
-    if first {
-        os::shortcut(folder);
-    }
+    os::shortcut(paths, folder, first);
     let key = if icon_done { key.as_str() } else { "" };
     if (first || icon)
         && let Err(e) = std::fs::write(&done, format!("{key}\n"))
@@ -340,17 +346,21 @@ mod os {
         Ok(())
     }
 
-    pub(super) fn shortcut(folder: &Path) {
+    /// Bookmarks `folder` in GTK's and KDE's sidebars when it is `first` decorated.
+    pub(super) fn shortcut(_paths: &Paths, folder: &Path, first: bool) {
+        if !first {
+            return;
+        }
         let uri = file_uri(folder);
         if let Some(config) = xdg_dir("XDG_CONFIG_HOME", ".config") {
             edit(&config.join("gtk-3.0/bookmarks"), true, |t| {
-                gtk_bookmarks_with(t, &uri, "Homebase")
+                gtk_bookmarks_with(t, &uri, NAME)
             });
         }
         // KDE writes this file on first start; with none, there is no KDE to tell.
         if let Some(data) = xdg_dir("XDG_DATA_HOME", ".local/share") {
             edit(&data.join("user-places.xbel"), false, |t| {
-                kde_places_with(t, &uri, "Homebase")
+                kde_places_with(t, &uri, NAME)
             });
         }
     }
@@ -397,6 +407,7 @@ mod os {
 #[cfg(target_os = "macos")]
 mod os {
     use super::*;
+    use hbsync_platform::finder_sidebar;
     use objc2::AnyThread;
     use objc2_app_kit::{NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
     use objc2_foundation::{NSData, NSString};
@@ -432,16 +443,53 @@ mod os {
     /// Nothing is kept by a folder's path: its icon is in it, and goes where it goes.
     pub(super) fn forget_icon(_path: &Path) {}
 
-    /// Finder's sidebar has no public interface.
-    pub(super) fn shortcut(_folder: &Path) {}
+    /// The note that `folder` was put in Finder's sidebar: a note of its own, not `first`, as
+    /// folders decorated before there was a sidebar entry on macOS get it too, once.
+    fn sidebar_note(paths: &Paths, folder: &Path) -> PathBuf {
+        note_of(paths, "finder-sidebar", folder)
+    }
+
+    /// What the sidebar note holds when this put the folder there (empty: the user had).
+    const OURS: &str = "added";
+
+    /// Puts `folder` in Finder's sidebar once, so one the user took out stays out.
+    pub(super) fn shortcut(paths: &Paths, folder: &Path, _first: bool) {
+        let done = sidebar_note(paths, folder);
+        if done.exists() {
+            return;
+        }
+        let added = match finder_sidebar::add(folder, NAME) {
+            Ok(added) => added,
+            Err(e) => {
+                tracing::info!("putting the folder in Finder's sidebar: {e}");
+                return;
+            }
+        };
+        if let Err(e) = std::fs::write(&done, if added { OURS } else { "" }) {
+            tracing::warn!("{}: {e}", done.display());
+        }
+        // Unlinked meanwhile (Log out while this ran), before the note told it of the entry.
+        if added && unlinked(paths, folder) {
+            let _ = finder_sidebar::remove(folder);
+            let _ = std::fs::remove_file(&done);
+        }
+    }
 
     /// Takes the icon off `folder`: what [`icon`] set.
     pub(super) fn icon_off(_paths: &Paths, folder: &Path) -> std::io::Result<()> {
         set_icon(folder, None)
     }
 
+    /// Takes the icon off, and the folder out of the sidebar if this put it there: one the
+    /// user had there before stays. A note kept where that fails says so to a later unlink.
     pub(super) fn undecorate(paths: &Paths, folder: &Path) -> std::io::Result<()> {
-        icon_off(paths, folder)
+        let icon = icon_off(paths, folder);
+        let done = sidebar_note(paths, folder);
+        if std::fs::read_to_string(&done).is_ok_and(|note| note == OURS) {
+            finder_sidebar::remove(folder)?;
+        }
+        let _ = std::fs::remove_file(&done);
+        icon
     }
 }
 
@@ -521,9 +569,6 @@ mod os {
             )
         };
     }
-
-    /// The name in the navigation pane.
-    const NAME: &str = "Homebase";
 
     /// The entry of `folder` ([`nav_pane::class_id`]): one per folder, whatever identity syncs
     /// it, so a folder set up again with another (its state lost, never unlinked) takes the

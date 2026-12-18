@@ -1209,9 +1209,14 @@ Linux (rfd's, without GTK) needs `zenity`, which KDE doesn't install.
   connect to <identity>…" while the account waits to connect).
 - **The folder:** the tray gives the main folder (not a role folder: it is the user's own) the
   Filesync icon (`desktop.ini` on Windows, Finder's custom
-  icon on macOS, `.directory` and GIO metadata on Linux) and, on Linux, a shortcut (GTK
-  bookmarks and KDE places; Finder's sidebar has no public interface). The shortcut once per
-  folder, so one the user removed stays removed; the icon again when a new version brings
+  icon on macOS, `.directory` and GIO metadata on Linux) and a shortcut (GTK bookmarks and
+  KDE places on Linux; on macOS the end of Finder's favourites in the sidebar, through Launch
+  Services' shared file list, which Apple deprecated without a replacement: there is no other
+  interface to the sidebar, and it works outside the sandbox only; Windows: below). The shortcut once per
+  folder, so one the user removed stays removed (on macOS a note of its own,
+  `finder-sidebar-<hash of the folder's path>`, so a folder decorated before it reached macOS
+  gets it too, once; it says whether Drive put the folder there, and unlinking takes out only
+  one it put there, not one the user had); the icon again when a new version brings
   another (the note `folder-decorated` holds the folder and a hash of its icon; an icon that
   failed is tried again at the next start). On Windows and Linux the icon is a file in the state
   folder named after its content (`homebase-<hash>.ico`, `.png`), so file managers that cache
