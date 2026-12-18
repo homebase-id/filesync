@@ -1086,21 +1086,22 @@ impl Engine {
         }
         report.unfinished = !swept
             || (report.pending > 0 && !(report.skipped.is_empty() && report.failed.is_empty()));
+        if report.ops_done > 0 || report.feed.deleted > 0 {
+            // Ids of nodes gone everywhere.
+            self.db.write(|s| s.account().collect_nodes())?;
+        }
+        // (After the last step that can fail: a sync that fails is decided where it does.)
         // Cut short with work left: the next sync goes on from there, with these counts. By
         // a stop (a pause; where the sweep's end came first too), if what it counted isn't
         // all done or pages were still to come; by its round limit, whatever it did: its
         // pages may hold only what waits (files sent, to settle once the drive tells them
-        // back) with the rest behind them.
+        // back) with the rest behind them, or what an earlier sync counted and left undone.
         self.goes_on = match report.stopped {
             true => self.progress.any_left() || (cut && !swept),
-            false => cut && report.unfinished,
+            false => cut && (report.unfinished || self.progress.any_left()),
         };
         if !self.goes_on {
             self.progress.forget();
-        }
-        if report.ops_done > 0 || report.feed.deleted > 0 {
-            // Ids of nodes gone everywhere.
-            self.db.write(|s| s.account().collect_nodes())?;
         }
         // Its writes changed other folders' parts of the drive (a move across them): their
         // engines look.

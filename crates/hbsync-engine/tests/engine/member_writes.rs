@@ -723,6 +723,11 @@ fn a_members_write_on_its_way_waits_alone_and_lands_once() -> R {
     b.engine.scan_local()?;
     let report = b.engine.sync("2026-10-08", true)?;
     assert!(report.rounds > 1, "{} round(s)", report.rounds);
+    // The write on its way isn't done, nor are its bytes, however many rounds planned it
+    // (#588): the sharer's 17 bytes came down, the member's 17 are still to land.
+    let progress = b.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (1, 2));
+    assert_eq!((progress.bytes_done, progress.bytes_total), (17, 34));
     let left = format!("{:?}", report.skipped);
     assert_eq!(
         left.matches("to take a change of yours").count(),

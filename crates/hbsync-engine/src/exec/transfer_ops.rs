@@ -417,9 +417,6 @@ impl Executor<'_> {
         if let Some(given) = self.sent_again.as_deref_mut() {
             given.insert(own);
         }
-        // (Its upload goes on under the new id, counted there.)
-        self.progress
-            .dropped(node, hbsync_types::activity::SyncedKind::Uploaded);
         self.report.news.behind = true;
         Ok(Outcome::stale(why))
     }
