@@ -73,11 +73,13 @@ drive "the Filesync drive", as the owner's pages do). A test checks both names a
   Seen on Windows 10 Home 19045, unelevated, with 0.52.0: the copy's `status`, `status --json`
   and `stop` reach the running daemon. It is for reading: a copy isn't the MSIX install
   (`hbsync_app::install`), so what starts the daemon (`start`, `setup`) looks for `hbsyncd`
-  beside it, and `autostart`, `logout` and `unlink` would go by the `Run` key, not the
-  package's startup task (read in the code, not run). `Invoke-CommandInDesktopPackage` with
-  `-AppId Hbsync` starts `cmd.exe` inside the package without developer mode, where
-  `hbsync.exe` runs by its full path, but in a window of its own: no output or exit status
-  comes back to the caller, so it doesn't suit scripts and agents. On the PATH, the command
+  beside it, and `autostart`, `logout` and `unlink` go by the `Run` key, not the package's
+  startup task: turning it on writes a value for an `hbsyncd` that isn't there, and the
+  others leave the startup task on (read in the code, not run). On the same PC
+  `Invoke-CommandInDesktopPackage` with `-AppId Hbsync` started `cmd.exe` inside the package
+  without developer mode, where `hbsync.exe` ran by its full path, but in a window of its
+  own: no output or exit status came back to the caller, so it doesn't suit scripts and
+  agents. On the PATH, the command
   line on Windows comes with the zip.
 - **Conveyor's Mac defaults** ask for the camera and the microphone and say "Proprietary":
   turned off, and the licence set.
