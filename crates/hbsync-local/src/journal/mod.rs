@@ -91,27 +91,32 @@ fn resolve_touched(
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let root_id = hbsync_platform::stat(root).ok().map(|m| m.file_id);
     let mut dirs = Vec::new();
-    for t in touched {
-        match t {
-            Touched::Dir(abs) => {
-                let rel = abs
-                    .strip_prefix(&canonical_root)
-                    .or_else(|_| abs.strip_prefix(root));
-                if let Ok(rel) = rel {
-                    dirs.push(relpath_prefix(rel));
+    // One read for them all: a volume's journal names many folders, nearly all outside the
+    // root.
+    db.read(|s| {
+        for t in touched {
+            match t {
+                Touched::Dir(abs) => {
+                    let rel = abs
+                        .strip_prefix(&canonical_root)
+                        .or_else(|_| abs.strip_prefix(root));
+                    if let Ok(rel) = rel {
+                        dirs.push(relpath_prefix(rel));
+                    }
+                }
+                Touched::DirId(id) if Some(*id) == root_id => dirs.push(RelPath::root()),
+                Touched::DirId(id) => {
+                    let rows = s.local_by_file_id(id)?;
+                    dirs.extend(
+                        rows.into_iter()
+                            .filter(|r| r.kind == NodeKind::Folder)
+                            .map(|r| r.path),
+                    );
                 }
             }
-            Touched::DirId(id) if Some(*id) == root_id => dirs.push(RelPath::root()),
-            Touched::DirId(id) => {
-                let rows = db.read(|s| s.local_by_file_id(id))?;
-                dirs.extend(
-                    rows.into_iter()
-                        .filter(|r| r.kind == NodeKind::Folder)
-                        .map(|r| r.path),
-                );
-            }
         }
-    }
+        Ok(())
+    })?;
     dirs.sort();
     dirs.dedup();
     Ok(dirs)

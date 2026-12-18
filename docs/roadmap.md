@@ -128,7 +128,6 @@ Later, together (not urgent):
   slow requests.
 - Interop: payload hashes and the node schema in odin-js, checked against the golden vectors
   (chat-kmp's Filesync mini-app follows [spec/file-browser.md](spec/file-browser.md)).
-- The unprivileged USN read is untested as a non-admin (CI runners are administrators).
 - Packaging: confirming the Windows and Mac updates on real machines.
 
 ## Continuous: hardening
