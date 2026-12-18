@@ -583,24 +583,28 @@ jobs:
             throw "the tray isn't running"
           }
           Write-Output "the tray runs ($waited s)"
-          # The command line, as the pages say to run it from this package (docs/user/AGENTS.md):
-          # a copy outside the package, as Windows 10 doesn't start hbsync.exe by its path in
-          # it ("Access is denied", filesync #591; the MSIX has no alias for it). The runners
-          # do start it by its path, so the refusal itself isn't seen here.
-          $cli = Join-Path $env:TEMP "hbsync.exe"
-          Copy-Item (Join-Path $p.InstallLocation hbsync.exe) $cli
-          $said = & $cli --version
+          # The command line, by the pages' own line for this package (docs/user/AGENTS.md): a
+          # copy outside the package, as Windows 10 doesn't start hbsync.exe by its path in it
+          # ("Access is denied", filesync #591; the MSIX has no alias for it). The runners do
+          # start it by its path, so the refusal itself isn't seen here. What is: the copy
+          # starts and answers. That it reaches a daemon of the package isn't (none runs here:
+          # nothing is set up, so the tray started none, and the copy says so with exit 3).
+          $hbsync = "$env:TEMP\hbsync.exe"; Copy-Item "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" $hbsync -Force -ErrorAction Stop; & $hbsync status
+          if ($LASTEXITCODE -ne 3) { throw "the copied hbsync status: exit $LASTEXITCODE, not 3 (no daemon runs)" }
+          $said = & $hbsync --version
           if ($LASTEXITCODE -ne 0 -or "$said" -notmatch '^hbsync \d') { throw "the copied hbsync --version: exit $LASTEXITCODE, '$said'" }
           Write-Output "the copy: $said"
-          # No folder is set up, so the tray started no daemon: the copy says that (exit 3).
-          & $cli status
-          if ($LASTEXITCODE -ne 3) { throw "the copied hbsync status: exit $LASTEXITCODE, not 3 (no daemon runs)" }
+          # Outside the package the copy runs by its own signature.
+          if ($env:SIGNED -eq "true") {
+            & $signtool.FullName verify /pa /v $hbsync
+            if ($LASTEXITCODE -ne 0) { throw "the copied hbsync.exe isn't validly signed" }
+          }
           # By its path in the package, for the record.
           try { & (Join-Path $p.InstallLocation hbsync.exe) --version; Write-Output "by its path: exit $LASTEXITCODE" }
           catch { Write-Output "by its path: $($_.Exception.Message)" }
-          # (The step ends with the last program's exit status: neither of these two is its.)
+          # (The step ends with the last program's exit status: this one's isn't its.)
           $global:LASTEXITCODE = 0
-          Remove-Item $cli
+          Remove-Item $hbsync -ErrorAction SilentlyContinue
           # Its files go to the real LocalAppData (excluded from the package's virtualization).
           if (-not (Test-Path "$env:LOCALAPPDATA\Homebase Filesync\logs")) { throw "no log in LocalAppData" }
           Get-Process homebase-filesync, hbsyncd -ErrorAction SilentlyContinue | Stop-Process -Force

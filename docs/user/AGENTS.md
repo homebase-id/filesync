@@ -25,8 +25,8 @@ Desktop, Documents, Pictures, Music and Videos don't have to be inside the Homeb
 
 - **Synced files are ordinary, complete files.** There are no cloud-only placeholders and no per-file sync attribute.
 - **Windows installer (MSIX):** `hbsync.exe` is installed but not on PATH, and Windows 10 doesn't start it where it is installed ("Access is denied"). Copy it out and run the copy, the whole line each time (a copy kept from an older version doesn't fit the running one):
-  `$hbsync = "$env:TEMP\hbsync.exe"; Copy-Item "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" $hbsync -Force; & $hbsync status`
-  A copy can't start the daemon or change start at logon: it reads only, as agents do (below).
+  `$hbsync = "$env:TEMP\hbsync.exe"; Copy-Item "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" $hbsync -Force -ErrorAction Stop; & $hbsync status`
+  Read with the copy, nothing else: outside the package its `start`, `setup` and `autostart` act wrongly (they look for the daemon's program beside the copy, and set start at logon for it there).
 - **macOS:** `hbsync` is inside the app, not on PATH:
   `"/Applications/Homebase Filesync.app/Contents/Helpers/hbsync" status`
 - **Linux (.deb, .rpm):** `hbsync status`. From the tarball or the Windows zip: `bin/hbsync` or `hbsync.exe` in the folder it was unpacked to.
