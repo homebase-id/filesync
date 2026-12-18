@@ -19,6 +19,7 @@
 //! wakes) until the next thing time alone changes ([`Schedule::next_wake`]), so an idle folder
 //! with a watcher wakes only every [`WAIT_AT_MOST`](crate::sync::WAIT_AT_MOST).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -507,8 +508,11 @@ pub struct Runner {
     told: report::Told,
     /// Stale skips sync after sync: one that keeps coming back is told after all.
     stalled: report::Stalled,
+    /// The files the last sync that ran through tried to read and couldn't
+    /// ([`SyncReport::unread`]).
+    unread: HashSet<NodeId>,
     /// What scans skipped and told, each once ([`report::scan_notes`]).
-    scan_told: std::collections::HashSet<u64>,
+    scan_told: HashSet<u64>,
     /// The version of the ignore rules last told about (a hash of their fingerprint; 0: rules
     /// that can't be used, [`Runner::tell_rules_failing`]), and the note told for their lines
     /// that aren't valid rules, if any ([`report::rules_note`]).
@@ -642,6 +646,7 @@ impl Runner {
             held,
             told: Default::default(),
             stalled: Default::default(),
+            unread: HashSet::new(),
             scan_told: Default::default(),
             rules_told: None,
             retry_refused: false,
@@ -1418,6 +1423,10 @@ impl Runner {
                         Synced::Done
                     };
                     schedule.synced(Instant::now(), outcome);
+                    if !report.stopped {
+                        let (unread, young) = report::unread_since(&report, &mut self.unread);
+                        schedule.unread(Instant::now(), unread, young);
+                    }
                     match self.record(&mut p.engine, &report, took) {
                         Err(e) if self.ends_for(e.unusable()) => return Err(e.into()),
                         Err(e) => {
@@ -1714,8 +1723,8 @@ impl Runner {
         let writes_to = self.cfg.sharer.as_ref().filter(|_| writes);
         let moved_out = report::moved_out_notes(report, writes_to);
         self.tell(moved_out);
-        let skips = self.stalled.told(&report.skipped, Instant::now());
-        report::notes(engine, report, &skips)
+        let (skips, unread) = (self.stalled).told(&report.skipped, &report.unread, Instant::now());
+        report::notes(engine, report, &skips, &unread)
     }
 
     /// Logs a sync that ended (its `result`), at info, every one: the folder, how long it took,
@@ -1754,6 +1763,9 @@ impl Runner {
                 r.adopted,
                 r.pending
             );
+            if !r.unread.is_empty() {
+                let _ = write!(line, ", can't be read {}", r.unread.len());
+            }
         }
         if let (Some(before), Some(after)) = (io_before, hbsync_platform::io::counted()) {
             let _ = write!(

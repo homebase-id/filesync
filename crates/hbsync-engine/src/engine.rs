@@ -29,7 +29,7 @@ use crate::refused::FolderRefusals;
 use crate::root::{RootError, SyncRoot};
 use crate::scope::Scope;
 use crate::view;
-use crate::waiting::Waited;
+use crate::waiting::{Unread, Waited};
 
 /// Start-up's pull is the first sync's if the local catch-up ended within this of it.
 const FRESH_PULL: Duration = Duration::from_secs(2);
@@ -122,6 +122,13 @@ pub struct SyncReport {
     /// Files here not hashed yet (locked, being written, unreadable) that other changes wait
     /// for (sync semantics §6.3), as paths, with why they couldn't be read.
     pub waiting: Vec<(String, String)>,
+    /// Files here that this sync tried to read and couldn't (locked, unreadable; unchanged
+    /// since the scan that couldn't either): not synced till they can be read, by a later
+    /// sync (nothing tells when: whoever runs the syncs tries again).
+    pub unread: Vec<Unread>,
+    /// Large files here not hashed yet, written a moment ago, that nothing else waits for:
+    /// not read by this sync (still being written, maybe), for a later one to read.
+    pub young: Vec<NodeId>,
     /// What is in the folder's `.hbsync/aside` that this device can't place (its state DB lost
     /// or replaced since, say), as paths in the folder: left there, for the user to look at and
     /// delete. Each sync's recovery lists them all again.
@@ -153,7 +160,7 @@ impl SyncReport {
     }
 
     /// Adds a later sync's report to this one: counts and lists add up, `held`, `pending`,
-    /// `left_aside` and `unfinished` are the later sync's.
+    /// `unread`, `young`, `left_aside` and `unfinished` are the later sync's.
     pub fn absorb(&mut self, later: SyncReport) {
         self.feed += later.feed;
         self.rounds += later.rounds;
@@ -170,6 +177,8 @@ impl SyncReport {
         self.moved_out.extend(later.moved_out);
         self.refused.extend(later.refused);
         self.waiting.extend(later.waiting);
+        self.unread = later.unread;
+        self.young = later.young;
         self.left_aside = later.left_aside;
         self.unfinished = later.unfinished;
         self.not_before = crate::time::sooner(self.not_before, later.not_before);
@@ -1125,7 +1134,8 @@ impl Engine {
                 // End of a sweep: what it held, and what waits now.
                 ending = false;
                 report.held = self.held.shown(std::mem::take(&mut held));
-                report.waiting = self.waited.take_told();
+                (report.waiting, report.unread, report.young) = Default::default();
+                self.waited.take_told().add_to(report);
                 swept = true;
                 after = None;
                 self.own_pages.new_sweep();
@@ -1217,7 +1227,7 @@ impl Engine {
         }
         if !swept {
             report.held = self.held.shown(held);
-            report.waiting.extend(self.waited.take_told());
+            self.waited.take_told().add_to(report);
         }
         if let Some(page) = settled
             && !report.stopped
@@ -1308,7 +1318,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Something in `plan` waits for files here not hashed yet (sync semantics §6.3): those
+    /// `plan` leaves the files here not hashed yet as they are (sync semantics §6.3): those
     /// that can be are read now ([`Waited::read`]), and `dirty` planned again if that hashed
     /// one or found another change. What still waits is told, by name.
     fn read_waiting(
@@ -1322,19 +1332,22 @@ impl Engine {
         // A file left to be hashed on send that isn't free to send (the drive has its node, or
         // something of its name: `view::file_content`) is read first, as one something waits
         // for: it is compared.
-        let mut read = plan.waiting.clone();
-        read.extend(self.db.read(|s| view::not_free(s, &plan.deferred))?);
-        // Read now, a file left to be hashed on send too.
-        if !read.is_empty() {
+        let mut asked = plan.waiting.clone();
+        asked.extend(self.db.read(|s| view::not_free(s, &plan.deferred))?);
+        // Read now, a file left to be hashed on send too; and each of the others not hashed
+        // yet, which only its own sync waits for.
+        if !(asked.is_empty() && plan.unhashed.is_empty()) {
             let now = ScanOptions {
                 hash_on_send: false,
                 ..self.scan_opts.clone()
             };
-            if self.waited.read(&mut self.db, root, &now, &read)? {
+            let unhashed = &plan.unhashed;
+            if (self.waited).read(&mut self.db, root, &now, &asked, unhashed)? {
                 plan = self.plan(dirty, opts)?;
             }
         }
-        self.waited.tell(&mut self.db, &plan.waiting)?;
+        self.waited
+            .tell(&mut self.db, &plan.waiting, &plan.unhashed)?;
         Ok(plan)
     }
 

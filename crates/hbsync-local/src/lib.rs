@@ -19,7 +19,8 @@ pub use journal::{CatchUp, ChangeJournal, Tier, catch_up, open_journal};
 pub use layout::IGNORE_FILE;
 pub use marker::Marker;
 pub use scan::{
-    ScanOptions, ScanReport, Settle, Young, look_again, rescan, rescan_dirs, rescan_entries, scan,
+    ENTRIES_PER_FOLDER, ScanOptions, ScanReport, Settle, Young, look_again, rescan, rescan_dirs,
+    rescan_entries, scan,
 };
 pub use walk::{SkipReason, WalkEvent, Walker};
 #[cfg(feature = "testkit")]

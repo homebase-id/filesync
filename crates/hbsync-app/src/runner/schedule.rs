@@ -12,6 +12,9 @@ use crate::protocol::State;
 /// After a failure: wait this long, doubling up to [`MAX_BACKOFF`].
 const FIRST_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+/// Between two tries of files a sync couldn't read: [`FIRST_BACKOFF`], doubling up to this.
+/// Soon at first (an app that held a file for a moment), seldom for one that stays so.
+const MAX_REREAD: Duration = Duration::from_secs(3600);
 /// The longest wait a server's `Retry-After` gets.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);
 
@@ -164,6 +167,9 @@ pub(crate) enum Why {
     Resumed,
     /// Work left unfinished, tried again (a sync's, a put back's).
     Retry,
+    /// Files a sync couldn't read, or left as too young to, read again
+    /// ([`Schedule::unread`]).
+    Reread,
 }
 
 impl Why {
@@ -179,6 +185,7 @@ impl Why {
             Why::Online => "back online",
             Why::Resumed => "resumed",
             Why::Retry => "unfinished work",
+            Why::Reread => "a file to read again",
         }
     }
 }
@@ -226,6 +233,17 @@ pub(crate) enum Synced {
     },
 }
 
+/// The files a sync tried to read and couldn't (`SyncReport::unread`), against those of the
+/// sync before, for [`Schedule::unread`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reread {
+    None,
+    /// The ones the sync before couldn't read either, or fewer.
+    Same,
+    /// One among them that the sync before didn't have.
+    New,
+}
+
 #[derive(Debug)]
 pub(crate) struct Schedule {
     /// How often what is local is looked at (`RunnerConfig::look`).
@@ -245,6 +263,10 @@ pub(crate) struct Schedule {
     /// backoff, so a change meanwhile still syncs at once.
     retry: Option<Instant>,
     retry_backoff: Backoff,
+    /// Files the last sync couldn't read, or left as too young to: read again by a sync then
+    /// ([`Schedule::unread`]), and the wait after a try of the former.
+    reread: Option<Instant>,
+    reread_wait: Duration,
 }
 
 impl Schedule {
@@ -260,6 +282,8 @@ impl Schedule {
             backoff: Backoff::new(),
             retry: None,
             retry_backoff: Backoff::new(),
+            reread: None,
+            reread_wait: FIRST_BACKOFF,
         }
     }
 
@@ -276,19 +300,28 @@ impl Schedule {
         self.not_before = now;
     }
 
-    /// What asked for the sync beginning now (`now`): unfinished work's retry when nothing else
-    /// did. Kept until a sync ends ([`Schedule::synced`]), so a failed one is asked for again.
+    /// What asked for the sync beginning now (`now`): unfinished work's retry, or the next
+    /// try of files that couldn't be read, when nothing else did. Kept until a sync ends
+    /// ([`Schedule::synced`]), so a failed one is asked for again.
     pub(crate) fn why(&self, now: Instant) -> Whys {
         let mut why = self.why.clone();
-        if why.is_empty() && self.retry_due(now) {
-            why.add(Why::Retry);
+        if why.is_empty() {
+            for (at, retry) in [(self.retry, Why::Retry), (self.reread, Why::Reread)] {
+                if at.is_some_and(|at| now >= at) {
+                    why.add(retry);
+                }
+            }
         }
         why
     }
 
-    /// Whether unfinished work's retry has come.
+    /// Whether unfinished work's retry has come, or the next try of files that couldn't be
+    /// read.
     fn retry_due(&self, now: Instant) -> bool {
-        self.retry.is_some_and(|at| now >= at)
+        [self.retry, self.reread]
+            .into_iter()
+            .flatten()
+            .any(|at| now >= at)
     }
 
     /// Whether the sync starting now reads the feed first whatever the notifications say.
@@ -382,6 +415,37 @@ impl Schedule {
         }
     }
 
+    /// A sync that wasn't stopped ended, with the files it tried to read and couldn't
+    /// (`unread`: `SyncReport::unread`), and whether it left any unread as written a moment
+    /// ago (`young`: `SyncReport::young`). Nothing tells when a file can be read (an app
+    /// letting go of one it didn't change tells no one), so a sync tries again: 5 s after a
+    /// file is first among those it couldn't read, then twice as long after each try that
+    /// was due, up to an hour. A sync for another reason meanwhile tries them too, and
+    /// leaves the next try where it was. A stat and an open of each such file a try. A young
+    /// file only has the next try come within 5 s, by when it is old enough to read: the
+    /// waits of files unreadable for long stay as they are.
+    pub(crate) fn unread(&mut self, now: Instant, unread: Reread, young: bool) {
+        match unread {
+            Reread::None => {
+                self.reread = None;
+                self.reread_wait = FIRST_BACKOFF;
+            }
+            Reread::New => {
+                self.reread = Some(now + FIRST_BACKOFF);
+                self.reread_wait = FIRST_BACKOFF * 2;
+            }
+            Reread::Same if self.reread.is_none_or(|at| now >= at) => {
+                self.reread = Some(now + self.reread_wait);
+                self.reread_wait = (self.reread_wait * 2).min(MAX_REREAD);
+            }
+            Reread::Same => {}
+        }
+        if young {
+            let soon = now + FIRST_BACKOFF;
+            self.reread = Some(self.reread.map_or(soon, |at| at.min(soon)));
+        }
+    }
+
     /// When time alone next changes what [`Schedule::due`] or [`Schedule::look_due`] (when
     /// `looking`) say: the runner waits for an event until then. `None`: only an event can.
     pub(crate) fn next_wake(&self, now: Instant, looking: bool) -> Option<Instant> {
@@ -390,7 +454,8 @@ impl Schedule {
             true => None,
             false => {
                 let wanted = (!self.why.is_empty()).then_some(now);
-                let earliest = wanted.into_iter().chain(self.retry).min();
+                let retries = [self.retry, self.reread].into_iter().flatten();
+                let earliest = wanted.into_iter().chain(retries).min();
                 earliest.map(|at| at.max(self.not_before))
             }
         };
@@ -551,6 +616,63 @@ mod tests {
         // Finished: nothing more.
         s.synced(t0, Synced::Done);
         assert!(!s.due(t0 + LOOK * 100));
+    }
+
+    /// Files a sync couldn't read are tried again on a ladder of their own: 5 s, doubling to
+    /// an hour with each try that was due; what else is synced meanwhile moves nothing, and a
+    /// file new among them starts it over.
+    #[test]
+    fn files_that_couldnt_be_read_are_tried_again_ever_more_seldom() {
+        let t0 = Instant::now();
+        let s5 = Duration::from_secs(5);
+        let mut s = Schedule::new(t0, LOOK, false);
+        s.synced(t0, Synced::Done);
+        s.unread(t0, Reread::New, false);
+        assert_eq!(s.next_wake(t0, false), Some(t0 + s5));
+        assert!(!s.due(t0 + s5 - ms(1)));
+        assert!(s.due(t0 + s5));
+        assert_eq!(s.why(t0 + s5).to_string(), "a file to read again");
+        // A dozen changes synced meanwhile, each trying in vain too: the try stays where it is.
+        for i in 1..=12 {
+            s.want(Why::Local);
+            assert!(s.due(t0 + ms(i)), "a change syncs at once");
+            s.synced(t0 + ms(i), Synced::Done);
+            s.unread(t0 + ms(i), Reread::Same, false);
+        }
+        assert_eq!(s.next_wake(t0 + ms(12), false), Some(t0 + s5));
+        // Each try that was due and still couldn't: twice as long till the next.
+        let (mut now, mut waits) = (t0, Vec::new());
+        for _ in 0..12 {
+            now = s.next_wake(now, false).unwrap_or(now);
+            s.synced(now, Synced::Done);
+            s.unread(now, Reread::Same, false);
+            waits.extend(s.next_wake(now, false).map(|at| (at - now).as_secs()));
+        }
+        assert_eq!(
+            waits,
+            [10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600, 3600]
+        );
+        // A large file left as written a moment ago: a try within 5 s, by when it can be
+        // read; the long wait of the others stays (the try after is an hour on again).
+        s.unread(now, Reread::Same, true);
+        assert_eq!(s.next_wake(now, false), Some(now + s5));
+        now += s5;
+        s.synced(now, Synced::Done);
+        s.unread(now, Reread::Same, false);
+        assert_eq!(
+            s.next_wake(now, false),
+            Some(now + Duration::from_secs(3600))
+        );
+        // Another file can't be read (one stays so for good): from 5 s again.
+        s.unread(now, Reread::New, false);
+        assert_eq!(s.next_wake(now, false), Some(now + s5));
+        // All read: nothing more. A young one alone: one try, 5 s on.
+        s.synced(now, Synced::Done);
+        s.unread(now, Reread::None, false);
+        assert!(!s.due(now + LOOK * 100));
+        s.unread(now, Reread::None, true);
+        assert_eq!(s.next_wake(now, false), Some(now + s5));
+        assert_eq!(s.why(now + s5).to_string(), "a file to read again");
     }
 
     /// The drive reachable again: waiting work goes at once; a folder waiting for nothing

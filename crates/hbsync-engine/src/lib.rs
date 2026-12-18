@@ -45,6 +45,7 @@ pub use plan::{
 };
 pub use reconcile::reconcile;
 pub use tree::{Tree, Violation, conflict_copy_name, numbered_conflict_name};
+pub use waiting::Unread;
 
 /// `m`, locked: a lock a panic left poisoned is taken all the same (what it guards holds no
 /// half-done state a later holder would trip on: the state DB rolls back, the rest are plain

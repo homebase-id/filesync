@@ -766,6 +766,7 @@ impl Sim {
                 remote: &remote,
                 filter: &client.filter,
                 unhashed: &unhashed,
+                named: (&plan.unhashed, &plan.waiting),
                 ops: &ops,
                 held: &held_ops,
                 all_ops: &plan.ops,

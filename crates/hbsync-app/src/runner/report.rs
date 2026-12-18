@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use hbsync_engine::exec::Skip;
-use hbsync_engine::{Conflict, Engine, Op, SyncReport};
+use hbsync_engine::{Conflict, Engine, Op, SyncReport, Unread};
 use hbsync_local::{IGNORE_FILE, STATE_DIR, ScanReport, SkipReason, SkippedRule};
 use hbsync_state::StateError;
 use hbsync_types::NodeId;
@@ -24,12 +24,13 @@ const STALLED_FOR: Duration = Duration::from_secs(600);
 /// ...and at least this often within that time.
 const STALLED_SKIPS: u32 = 3;
 
-/// Each conflict, failure and told skip of `report` (`skips`, [`Stalled::told`]), worded for
-/// people.
+/// Each conflict, failure, told skip and told file that can't be read (`skips`, `unread`:
+/// [`Stalled::told`]) of `report`, worded for people.
 pub(super) fn notes(
     engine: &mut Engine,
     report: &SyncReport,
     skips: &[&(Op, Skip)],
+    unread: &[&Unread],
 ) -> Result<Vec<String>, StateError> {
     let mut notes = Vec::new();
     for c in &report.conflicts {
@@ -49,6 +50,7 @@ pub(super) fn notes(
             "{path}: can't be read yet ({why}), so changes around it wait till it can"
         ));
     }
+    notes.extend(unread_notes(unread));
     // What a delete left aside that this folder can't place (sync semantics §8a): told, kept.
     if !report.left_aside.is_empty() {
         notes.push(format!(
@@ -63,6 +65,49 @@ pub(super) fn notes(
         );
     }
     Ok(notes)
+}
+
+/// What `report` says to the schedule of the files it couldn't read
+/// ([`Schedule::unread`](super::schedule::Schedule::unread)): how those it read in vain
+/// stand to `before`, the ones of the sync before (which they replace), and whether it left
+/// any as too young to read.
+pub(super) fn unread_since(
+    report: &SyncReport,
+    before: &mut HashSet<NodeId>,
+) -> (super::schedule::Reread, bool) {
+    use super::schedule::Reread as Since;
+    let now: HashSet<NodeId> = report.unread.iter().map(|u| u.node).collect();
+    let since = match now.is_empty() {
+        true => Since::None,
+        false if now.is_subset(before) => Since::Same,
+        false => Since::New,
+    };
+    *before = now;
+    (since, !report.young.is_empty())
+}
+
+/// The files `unread` that nothing else waits for and that still can't be read after a while,
+/// worded: a note a reason, however many files (a folder of them is one line, not hundreds).
+fn unread_notes(unread: &[&Unread]) -> Vec<String> {
+    let mut by_why: Vec<(&str, Vec<&str>)> = Vec::new();
+    for file in unread {
+        match by_why.iter_mut().find(|(why, _)| *why == file.why) {
+            Some((_, paths)) => paths.push(&file.path),
+            None => by_why.push((&file.why, vec![&file.path])),
+        }
+    }
+    (by_why.iter())
+        .map(|(why, paths)| {
+            let (it, is) = match paths.len() {
+                1 => ("it", "isn't"),
+                _ => ("they", "aren't"),
+            };
+            format!(
+                "{}: can't be read ({why}), so {it} {is} synced till {it} can be",
+                listed(paths)
+            )
+        })
+        .collect()
 }
 
 /// Where what changed in a read-only folder moved out to (sync semantics §13), worded: each
@@ -127,10 +172,20 @@ impl Told {
     }
 }
 
-/// Stale skips sync after sync: per operation (node and kind), when it was first skipped and
-/// how often since, until it isn't skipped any more.
+/// What is held back sync after sync: a stale skip, per operation, and a file that couldn't
+/// be read ([`SyncReport::unread`]); when it first was and how often since, until it isn't
+/// any more.
 #[derive(Debug, Default)]
-pub(super) struct Stalled(HashMap<(NodeId, &'static str), Streak>);
+pub(super) struct Stalled(HashMap<Back, Streak>);
+
+/// What [`Stalled`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Back {
+    /// An operation skipped: its node and kind.
+    Op(NodeId, &'static str),
+    /// A file read in vain.
+    Read(NodeId),
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Streak {
@@ -141,46 +196,58 @@ struct Streak {
 }
 
 impl Stalled {
-    /// The skips of a sync ended at `now` to tell, each operation once: those this device can't
-    /// do, and stale ones skipped [`STALLED_SKIPS`] times over [`STALLED_FOR`] (once a streak).
-    /// One waiting for another operation isn't told: that one says why.
+    /// What of a sync ended at `now` to tell, each once: the skips this device can't do, and
+    /// what was held back [`STALLED_SKIPS`] times over [`STALLED_FOR`] (once a streak), a
+    /// stale skip or a file that couldn't be read (`unread`: one read at the next try, as an
+    /// app held it for a moment, is never told; nor one something waits for, told with that).
+    /// A skip waiting for another operation isn't told: that one says why.
     pub(super) fn told<'r>(
         &mut self,
         skipped: &'r [(Op, Skip)],
+        unread: &'r [Unread],
         now: Instant,
-    ) -> Vec<&'r (Op, Skip)> {
+    ) -> (Vec<&'r (Op, Skip)>, Vec<&'r Unread>) {
         let mut seen = HashSet::new();
-        let mut told = Vec::new();
+        let mut skips = Vec::new();
         for item in skipped {
             let (op, why) = item;
-            let key = (op.node(), op.kind());
+            let key = Back::Op(op.node(), op.kind());
             if !seen.insert(key) {
                 continue;
             }
             let tell = match why {
                 Skip::Unsyncable(_) | Skip::Refused(_) => true,
                 Skip::Waiting(_) => false,
-                Skip::Stale(_) => {
-                    let streak = self.0.entry(key).or_insert(Streak {
-                        first: now,
-                        last: now,
-                        skips: 0,
-                        told: false,
-                    });
-                    streak.last = now;
-                    streak.skips += 1;
-                    let stalled =
-                        streak.skips >= STALLED_SKIPS && now >= streak.first + STALLED_FOR;
-                    stalled && !std::mem::replace(&mut streak.told, stalled)
-                }
+                Skip::Stale(_) => self.stalls(key, now),
             };
             if tell {
-                told.push(item);
+                skips.push(item);
             }
         }
-        // A streak ends once the operation wasn't skipped for a while (settled, or not planned).
+        let files = (unread.iter())
+            .filter(|file| {
+                let key = Back::Read(file.node);
+                !file.waited_for && seen.insert(key) && self.stalls(key, now)
+            })
+            .collect();
+        // A streak ends once it wasn't held back for a while (settled, read, or not planned).
         self.0.retain(|_, s| now < s.last + STALLED_FOR);
-        told
+        (skips, files)
+    }
+
+    /// Counts `back` as held back once more at `now`; whether its streak is to be told now
+    /// (it has lasted, and wasn't told).
+    fn stalls(&mut self, back: Back, now: Instant) -> bool {
+        let streak = self.0.entry(back).or_insert(Streak {
+            first: now,
+            last: now,
+            skips: 0,
+            told: false,
+        });
+        streak.last = now;
+        streak.skips += 1;
+        let stalled = streak.skips >= STALLED_SKIPS && now >= streak.first + STALLED_FOR;
+        stalled && !std::mem::replace(&mut streak.told, stalled)
     }
 }
 
@@ -374,9 +441,10 @@ pub(super) fn scan_notes(scan: &ScanReport, told: &mut HashSet<u64>, whole: bool
 }
 
 /// `paths` for a note: the first few, and how many more.
-fn listed(paths: &[String]) -> String {
+fn listed<S: AsRef<str>>(paths: &[S]) -> String {
     const SHOWN: usize = 3;
-    let shown = paths[..paths.len().min(SHOWN)].join(", ");
+    let shown: Vec<&str> = paths.iter().take(SHOWN).map(AsRef::as_ref).collect();
+    let shown = shown.join(", ");
     match paths.len().saturating_sub(SHOWN) {
         0 => shown,
         more => format!("{shown} and {more} more"),
@@ -571,31 +639,129 @@ mod tests {
         let nodes =
             |told: Vec<&(Op, Skip)>| told.iter().map(|(op, _)| op.node()).collect::<Vec<_>>();
         let mut stalled = Stalled::default();
+        let mut told = |skipped, at| stalled.told(skipped, &[], at).0;
         let t0 = Instant::now();
         let minute = Duration::from_secs(60);
         assert_eq!(
-            nodes(stalled.told(&sync, t0)),
+            nodes(told(&sync, t0)),
             [bad],
             "only what can't be done, once"
         );
         // Skipped again and again within seconds (a file written all the time): not yet.
         for i in 1..20 {
             assert_eq!(
-                nodes(stalled.told(&sync[..1], t0 + Duration::from_secs(i))),
+                nodes(told(&sync[..1], t0 + Duration::from_secs(i))),
                 Vec::<NodeId>::new()
             );
         }
         // Still skipped after ten minutes: told, once.
-        assert_eq!(nodes(stalled.told(&sync[..1], t0 + 10 * minute)), [stuck]);
+        assert_eq!(nodes(told(&sync[..1], t0 + 10 * minute)), [stuck]);
         assert_eq!(
-            nodes(stalled.told(&sync[..1], t0 + 11 * minute)),
+            nodes(told(&sync[..1], t0 + 11 * minute)),
             Vec::<NodeId>::new()
         );
         // Not skipped for ten minutes: the streak ended, a new one starts.
-        assert!(stalled.told(&[], t0 + 22 * minute).is_empty());
+        assert!(told(&[], t0 + 22 * minute).is_empty());
         assert_eq!(
-            nodes(stalled.told(&sync[..1], t0 + 23 * minute)),
+            nodes(told(&sync[..1], t0 + 23 * minute)),
             Vec::<NodeId>::new()
+        );
+    }
+
+    /// A file that can't be read is told as a stale skip is: once it has lasted, once a
+    /// streak; one read at the next try never, nor one something waits for (told with that).
+    #[test]
+    fn a_file_that_cant_be_read_is_told_once_it_lasts() {
+        let file = |name: &str, waited_for| Unread {
+            node: NodeId::new(),
+            path: name.into(),
+            why: "Permission denied (os error 13)".into(),
+            waited_for,
+        };
+        let files = [
+            file("stuck.pst", false),
+            file("held.doc", true),
+            file("scanned.doc", false),
+        ];
+        let mut stalled = Stalled::default();
+        let mut told = |unread, at| -> Vec<String> {
+            let (_, told) = stalled.told(&[], unread, at);
+            told.iter().map(|u| u.path.clone()).collect()
+        };
+        let t0 = Instant::now();
+        let minute = Duration::from_secs(60);
+        assert!(told(&files, t0).is_empty(), "not at once");
+        // The tries of the schedule's ladder, the third file read at the first.
+        for secs in [5, 15, 35, 75, 155, 315, 635] {
+            let now = told(&files[..2], t0 + Duration::from_secs(secs));
+            let want: &[&str] = if secs < 600 { &[] } else { &["stuck.pst"] };
+            assert_eq!(now, want, "after {secs} s");
+        }
+        assert!(told(&files[..2], t0 + 21 * minute).is_empty(), "once");
+        // Read, then unreadable again much later: a new streak.
+        assert!(told(&[], t0 + 40 * minute).is_empty());
+        assert!(told(&files[..1], t0 + 41 * minute).is_empty());
+    }
+
+    /// What a sync's report tells the schedule: a file new among those read in vain starts
+    /// the clock over, the same ones or fewer don't, and one left as too young is told apart
+    /// (it asks for a try soon, whatever the others' wait).
+    #[test]
+    fn the_schedule_is_told_how_the_unread_files_changed() {
+        use super::super::schedule::Reread as Since;
+        let file = |node| Unread {
+            node,
+            path: "f".into(),
+            why: "locked".into(),
+            waited_for: false,
+        };
+        let (a, b, big) = (NodeId::new(), NodeId::new(), NodeId::new());
+        let report = |unread: &[NodeId], young: &[NodeId]| SyncReport {
+            unread: unread.iter().map(|n| file(*n)).collect(),
+            young: young.to_vec(),
+            ..SyncReport::default()
+        };
+        let mut before = HashSet::new();
+        let mut told =
+            |unread: &[NodeId], young: &[NodeId]| unread_since(&report(unread, young), &mut before);
+        assert_eq!(told(&[], &[]), (Since::None, false));
+        assert_eq!(told(&[a], &[]), (Since::New, false));
+        assert_eq!(told(&[a], &[big]), (Since::Same, true), "not new for it");
+        assert_eq!(told(&[a, b], &[]), (Since::New, false));
+        assert_eq!(told(&[b], &[]), (Since::Same, false), "fewer");
+        assert_eq!(told(&[], &[big]), (Since::None, true));
+        assert_eq!(
+            told(&[b], &[]),
+            (Since::New, false),
+            "back after all were read"
+        );
+    }
+
+    /// Files that can't be read make a note a reason, the first few named.
+    #[test]
+    fn files_that_cant_be_read_are_told_by_reason() {
+        let file = |name: &str, why: &str| Unread {
+            node: NodeId::new(),
+            path: name.into(),
+            why: why.into(),
+            waited_for: false,
+        };
+        let locked = "in use by another program";
+        let files = [
+            file("a.pst", locked),
+            file("b.txt", "Permission denied"),
+            file("c.pst", locked),
+            file("d.pst", locked),
+            file("e.pst", locked),
+        ];
+        let unread: Vec<&Unread> = files.iter().collect();
+        assert_eq!(
+            unread_notes(&unread),
+            [
+                "a.pst, c.pst, d.pst and 1 more: can't be read (in use by another program), \
+                 so they aren't synced till they can be",
+                "b.txt: can't be read (Permission denied), so it isn't synced till it can be",
+            ]
         );
     }
 

@@ -3164,6 +3164,31 @@ fn a_detached_file_waits_by_its_stored_id() {
         "p's delete waits: {plan:#?}"
     );
     assert_eq!(plan.waiting, [x]);
+    assert_eq!(plan.unhashed, [x], "by its stored id too");
+}
+
+/// A file here not hashed yet that nothing else waits for is left as it is, and named among
+/// the plan's files not hashed yet (for the engine to read: #585), not among those waited for.
+#[test]
+fn a_file_not_hashed_yet_that_nothing_waits_for_is_named() {
+    let [x, y] = ids(2)[..] else { unreachable!() };
+    let mut w = World::default();
+    w.synced(x, file(ROOT, "x", "1"));
+    w.local(
+        x,
+        Some(NodeState {
+            content: None,
+            ..file(ROOT, "x", "2")
+        }),
+    );
+    w.local(y, Some(file(ROOT, "y", "new")));
+    w.input.local_unhashed.insert(x);
+    let plan = w.plan();
+    assert!(!plan.ops.iter().any(|op| op.node() == x), "{plan:#?}");
+    assert!(plan.ops.iter().any(|op| op.node() == y), "{plan:#?}");
+    assert_eq!(plan.unhashed, [x]);
+    assert!(plan.waiting.is_empty(), "{plan:#?}");
+    assert!(plan.deferred.contains(&x), "{plan:#?}");
 }
 
 /// A file in a folder that waits for a taken name, edited unlike on both sides: its conflict

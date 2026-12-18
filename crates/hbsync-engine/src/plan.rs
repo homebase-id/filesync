@@ -656,6 +656,9 @@ pub struct Plan {
     /// again. By the ids the store knows them by (a detached item's old one, unlike
     /// `deferred`).
     pub waiting: Vec<NodeId>,
+    /// Every file here not hashed yet (`waiting` among them), by the ids the store knows them
+    /// by: what the plan leaves as it is till each is read.
+    pub unhashed: Vec<NodeId>,
     /// Nodes whose delete waits: for a file in them not hashed yet (§6.3), or for another
     /// page's plan (§6.5: a folder going there, or what its removal took along): a confirmation
     /// of it lasts ([`Engine::confirm_deletes`]).

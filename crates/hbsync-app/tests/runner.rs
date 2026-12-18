@@ -1846,6 +1846,51 @@ fn a_folder_synced_with_another_identity_is_refused() -> R {
     Ok(())
 }
 
+/// A file that can't be read isn't synced, and nothing tells when it can be (an app letting go
+/// of a file it didn't change tells no one): the folder isn't left idle with it waiting, it
+/// tries again by itself, and "Sync now" reads it (#585).
+#[test]
+fn a_file_that_cant_be_read_is_tried_again_by_itself() -> R {
+    let server = server();
+    let a = Device::start(&server, "a")?;
+    a.write("doc.txt", "v1")?;
+    wait_until("it is up", || on_server(&server, "doc.txt"))?;
+    a.wait_idle()?;
+    // An edit, held before any sync looks at it: nothing to send fails, it only can't be read.
+    a.handle.send(Command::Pause(Pause::UNTIL_RESUMED));
+    a.write("doc.txt", "v2, held by an app")?;
+    let Some(held) = hbsync_engine::testkit::Held::hold(&a.root.join("doc.txt"))? else {
+        return Ok(());
+    };
+    a.handle.send(Command::Resume);
+    let waits = || {
+        let s = a.status();
+        s.state == State::Idle && s.pending == 1 && s.error.is_none()
+    };
+    wait_until("it waits, idle", waits)?;
+    // Quiet (the events of the edit and the hold are done), and not done with it: a sync
+    // that nothing asked for, on the clock of the files that couldn't be read.
+    let (mut woken, mut since) = (a.handle.woken(), Instant::now());
+    while since.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(50));
+        if a.handle.woken() != woken {
+            (woken, since) = (a.handle.woken(), Instant::now());
+        }
+    }
+    let synced = || a.status().last_sync.map(|s| s.at);
+    let before = synced();
+    wait_until("it tries again by itself", || synced() > before)?;
+    wait_until("it waits, idle", waits)?;
+    // Asked, it tries too, and still can't.
+    let s = a.sync_reported()?;
+    assert_eq!((s.state, s.pending), (State::Idle, 1), "{s:?}");
+
+    // Let go, its bytes untouched: read when asked.
+    drop(held);
+    a.handle.send(Command::SyncNow);
+    a.wait_idle()
+}
+
 /// A folder whose row in the DB can't be read isn't opened: its runner fails with nothing
 /// synced (its account starts it again later), and a runner started once the read works syncs.
 #[test]
