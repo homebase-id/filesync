@@ -66,6 +66,8 @@ impl FeedError {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FeedReport {
     pub pages: usize,
+    /// Versions new to this device's picture of the drive: of nodes in the tree, and of
+    /// nodes that left it. Not those it had already (this device's own writes coming back).
     pub live: usize,
     pub deleted: usize,
     /// Rows the client can't read (not encrypted, another key, not a sync node), with why.
@@ -607,6 +609,8 @@ impl FeedReport {
         match applied {
             Applied::Live => self.live += 1,
             Applied::Left => self.deleted += 1,
+            // No change of the drive's to this device: its own writes coming back, mostly.
+            Applied::Known => {}
             Applied::Refused(why) => self.skipped.push(refused_row(at, why)),
         }
     }

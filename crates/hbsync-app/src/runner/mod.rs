@@ -1367,6 +1367,9 @@ impl Runner {
             p.drive_changed.store(false, Ordering::SeqCst);
             let began = Instant::now();
             let why = schedule.why(began);
+            // Told at its start too: a sync can take hours, and the line at its end alone
+            // left the log saying nothing ran (filesync #590).
+            tracing::info!("{}: syncing ({why})", self.cfg.folder.display());
             // A start-up's catch-up, which can walk the whole folder.
             let mut catch_up = None;
             // Before showing it syncs: the last sync's numbers aren't this one's.
@@ -1768,6 +1771,7 @@ impl Runner {
             if !r.unread.is_empty() {
                 let _ = write!(line, ", can't be read {}", r.unread.len());
             }
+            line.push_str(report::ended(r));
         }
         if let (Some(before), Some(after)) = (io_before, hbsync_platform::io::counted()) {
             let _ = write!(

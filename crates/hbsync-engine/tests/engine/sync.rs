@@ -359,6 +359,45 @@ fn a_differing_copy_keeps_both_versions() -> R {
     Ok(())
 }
 
+/// What the feed tells of this device's own writes is no change of the drive's: a sync's
+/// count of remote changes leaves them out (#590: a first upload with no other device
+/// writing told 92, 121 and 1,458 of them).
+#[test]
+fn own_writes_coming_back_are_no_remote_changes() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    for i in 0..3 {
+        a.write(&format!("d/f{i}.txt"), "mine")?;
+    }
+    a.engine.scan_local()?;
+    let sent = a.engine.sync("2026-12-19", true)?;
+    assert_eq!(sent.ops_done, 4, "{sent:?}");
+    // The feed has all four now; none is news to the device that wrote them.
+    let again = a.engine.sync("2026-12-19", true)?;
+    assert!(again.feed.pages > 0, "{:?}", again.feed);
+    assert_eq!((again.feed.live, again.feed.deleted), (0, 0));
+    // Another device's write is.
+    let mut b = Client::new(&server, "b")?;
+    b.sync()?;
+    b.write("d/theirs.txt", "theirs")?;
+    fs::remove_file(b.root.join("d/f0.txt"))?;
+    b.sync()?;
+    let news = a.engine.sync("2026-12-19", true)?;
+    assert_eq!(
+        (news.feed.live, news.feed.deleted),
+        (1, 1),
+        "{:?}",
+        news.feed
+    );
+    // And this device's own delete, coming back, isn't.
+    fs::remove_file(a.root.join("d/f1.txt"))?;
+    a.engine.scan_local()?;
+    a.engine.sync("2026-12-19", true)?;
+    let again = a.engine.sync("2026-12-19", true)?;
+    assert_eq!((again.feed.live, again.feed.deleted), (0, 0));
+    Ok(())
+}
+
 #[test]
 fn start_up_catches_up_both_sides_in_parallel() -> R {
     let server = server();

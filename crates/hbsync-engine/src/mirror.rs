@@ -18,6 +18,10 @@ pub enum Applied {
     Live,
     /// One that left it: deleted, or removed to Recently deleted.
     Left,
+    /// A version the store has already ([`apply_known`]): no change of the node. This
+    /// device's own writes come back so, each once (the feed has them; only the notification
+    /// socket leaves them out).
+    Known,
     /// Not a node this client takes (a fixed id out of place, [`misplaced`]; a change of kind),
     /// with why: recorded as a row it can't read ([`AccountTx::put_unreadable`]).
     Refused(String),
@@ -132,12 +136,12 @@ pub(crate) fn apply_known(
         if let Some(at) = r.removed_at() {
             s.confirm_removed(r.at(), at)?;
         }
-        return Ok(Applied::Left);
+        return Ok(Applied::Known);
     }
     if let (Some(changed_at), Some(parent)) = (r.changed_at, r.parent) {
         s.refresh_time(r.file_id, parent, changed_at)?;
     }
-    Ok(Applied::Live)
+    Ok(Applied::Known)
 }
 
 /// The mirror row of a live header (removed or not); `None` for tombstones and for files
@@ -291,7 +295,7 @@ mod tests {
         };
         db.write(|s| apply(s.account(), &header))?;
         header.changed_at = Some(200);
-        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Live);
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Known);
         let live = db.read(|s| s.get_mirror(node))?.expect("live");
         assert_eq!(live.changed_at, Some(100), "nothing it decides");
         // Removed, a new version, and that one read again with the server's time.
@@ -299,7 +303,7 @@ mod tests {
         (header.removed, header.changed_at) = (true, Some(300));
         assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Left);
         header.changed_at = Some(400);
-        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Left);
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Known);
         let removed = db.read(|s| s.removed_by_node(node))?.expect("removed");
         assert_eq!(removed.removed_at, Some(400));
         Ok(())
