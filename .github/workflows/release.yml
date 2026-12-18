@@ -512,10 +512,11 @@ jobs:
             apt-get remove -y -qq homebase-filesync >/dev/null
             test ! -e /usr/bin/hbsync'
 
-  # Each MSIX installed on a fresh runner, the tray started and stopped, then removed. A tag's
-  # are the signed ones (Azure Trusted Signing), the ones that ship: signtool verifies every
-  # package, and they install without trusting any certificate first. Other runs' are
-  # self-signed, trusted first as Conveyor's install.ps1 does.
+  # Each MSIX installed on a fresh runner, the tray started and stopped, the command line run
+  # as the pages say to (a copy outside the package), then removed. A tag's are the signed
+  # ones (Azure Trusted Signing), the ones that ship: signtool verifies every package and the
+  # copied hbsync.exe, and they install without trusting any certificate first. Other runs'
+  # are self-signed, trusted first as Conveyor's install.ps1 does.
   test-msix:
     needs: [package, sign]
     if: ${{ !failure() && !cancelled() }}
@@ -589,7 +590,9 @@ jobs:
           # start it by its path, so the refusal itself isn't seen here. What is: the copy
           # starts and answers. That it reaches a daemon of the package isn't (none runs here:
           # nothing is set up, so the tray started none, and the copy says so with exit 3).
-          $hbsync = "$env:TEMP\hbsync.exe"; Copy-Item "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" $hbsync -Force -ErrorAction Stop; & $hbsync status
+          $line = '$hbsync = "$env:TEMP\hbsync.exe"; Copy-Item "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" $hbsync -Force -ErrorAction Stop; & $hbsync status'
+          if (-not (Select-String -Path (Join-Path $p.InstallLocation AGENTS.md) -SimpleMatch $line -Quiet)) { throw "AGENTS.md in the package doesn't have the line run here: $line" }
+          Invoke-Expression $line
           if ($LASTEXITCODE -ne 3) { throw "the copied hbsync status: exit $LASTEXITCODE, not 3 (no daemon runs)" }
           $said = & $hbsync --version
           if ($LASTEXITCODE -ne 0 -or "$said" -notmatch '^hbsync \d') { throw "the copied hbsync --version: exit $LASTEXITCODE, '$said'" }

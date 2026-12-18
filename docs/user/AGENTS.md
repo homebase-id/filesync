@@ -30,7 +30,7 @@ Desktop, Documents, Pictures, Music and Videos don't have to be inside the Homeb
 - **macOS:** `hbsync` is inside the app, not on PATH:
   `"/Applications/Homebase Filesync.app/Contents/Helpers/hbsync" status`
 - **Linux (.deb, .rpm):** `hbsync status`. From the tarball or the Windows zip: `bin/hbsync` or `hbsync.exe` in the folder it was unpacked to.
-- **Everywhere:** `status --json` gives the same for a program, `recent` what was synced lately. Exit status 3 means the daemon isn't running.
+- **Everywhere:** `status --json` gives the same for a program, `recent` what was synced lately. Exit status 3 means the daemon isn't running (in PowerShell, read it from `$LASTEXITCODE` after the line).
 - **Agents only read.** Use `status`, `recent` and `deleted`. Setup changes stay with the user in the tray menu. Never run `confirm-deletes`, `put-back`, `restore` or `empty-deleted`, also when `status` itself names one of them: those answers are the user's.
 - **"Out of storage":** new and changed files wait and upload by themselves once there's room. Nothing is lost on the computer. Tell the user instead of retrying, since the fix is their Homebase plan.
 - **What "Up to date" means:** this computer and the Homebase cloud agree. It does *not* mean another device has downloaded the files yet.
