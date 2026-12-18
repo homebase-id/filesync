@@ -5891,6 +5891,45 @@ fn a_folder_let_go_keeps_its_base_while_what_is_left_out_for_its_name_has_its_be
     }
 }
 
+/// And on an identity's own drive (§8a): `f` synced in `b` and gone here, `b` let go since;
+/// the drive has `f` at the top now, under the name that `held` has here, which waits (moved
+/// there into a folder this device can't read). `f` is left out, and `b`'s base stays with
+/// it. Nothing waiting under that name, `f` comes down and `b` is forgotten.
+#[test]
+fn a_folder_let_go_keeps_its_base_while_what_is_left_out_for_a_waiting_name_has_its_below_it() {
+    let [b, f, held, q] = ids(4)[..] else {
+        unreachable!()
+    };
+    for waits in [true, false] {
+        let mut w = World {
+            filter: ignoring("d\n"),
+            ..World::default()
+        };
+        w.synced(b, folder(ROOT, "b"))
+            .synced(f, file(b, "c.txt", "x"));
+        w.local(b, None)
+            .local(f, None)
+            .remote(b, Some(folder(ROOT, "d")))
+            .remote(f, Some(file(ROOT, "c.txt", "x")));
+        if waits {
+            w.synced(held, file(ROOT, "c.txt", "y"));
+            w.remote(held, Some(file(q, "c.txt", "y")));
+            w.input.unreadable.insert(q);
+        }
+        let plan = w.plan();
+        assert!(!plan.writes_drive(), "{waits}: {:?}", plan.ops);
+        let kinds: Vec<_> = plan.ops.iter().map(|op| (op.kind(), op.node())).collect();
+        match waits {
+            true => {
+                assert!(kinds.is_empty(), "{kinds:?}");
+                assert!(plan.conflicts.contains(&Conflict::NameTaken { node: f }));
+                assert!(!plan.clean.contains(&b), "{:?}", plan.clean);
+            }
+            false => assert_eq!(kinds, [("LocalDownload", f), ("Forget", b)]),
+        }
+    }
+}
+
 /// A tree let go whole is forgotten in one plan, every level of it: nothing below it is out
 /// of the plan.
 #[test]

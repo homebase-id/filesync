@@ -497,15 +497,12 @@ impl Sim {
                 true => self.server.as_unshared(),
                 false => self.member_reads(),
             });
-            let seen_tree = seen.as_ref().map(Server::tree);
-            // The drive as this client reads it.
-            let reads = seen_tree.as_ref().unwrap_or(&drive);
             let (mut synced, left, waiting) = match &seen {
                 Some(seen) => {
                     let taken = self.taken_along_on(seen);
-                    self.expected(c, seen, reads, &taken)
+                    self.expected(c, seen, &seen.tree(), &taken)
                 }
-                None => self.expected(c, &self.server, reads, &taken),
+                None => self.expected(c, &self.server, &drive, &taken),
             };
             if !client.read_only {
                 written_somewhere.extend(synced.ids());
@@ -852,22 +849,22 @@ impl Sim {
             if !client.local.violations().is_empty() {
                 return Err(format!("{}: {:?}", client.name, client.local.violations()));
             }
-            // The base of a folder the drive has, as this client reads it, that this client
-            // no longer syncs and holds nothing of (let go: a name it ignores, §10; read-only,
-            // one that isn't shared with it, §13; the engine's masked ones and a read-only
-            // folder's are all on the drive it reads: one gone from there is forgotten as
-            // any) stays while the base of what its plan leaves out is below it (what
+            // The base of a folder this client no longer syncs and holds nothing of (let go:
+            // a name it ignores, §10; read-only, one the drive holds that isn't shared with
+            // it, §13) stays while the base of what its plan leaves out is below it (what
             // waits, here or not, and what lost its name: its base is kept where it is, and
             // a base is a tree). Forgotten once that one is planned again. (Not for one
             // below it that the drive refused: the engine plans those, and the folder with
-            // them.)
+            // them.) Allowed, not asked for, and of any folder not synced and not here:
+            // the engine keeps the base of one it masks (in Recently deleted too, or out of
+            // the scope) or, read-only, one the drive has, and settles away that of one
+            // gone from the drive; which is which takes the engine's masks.
             for n in out_of_plan {
                 if !client.base.contains(n) {
                     continue;
                 }
                 for above in client.base.ancestors(n) {
-                    let let_go = reads.contains(above) && !synced.contains(above);
-                    if let_go && !client.local.contains(above) {
+                    if !synced.contains(above) && !client.local.contains(above) {
                         base.remove(above);
                     }
                 }
