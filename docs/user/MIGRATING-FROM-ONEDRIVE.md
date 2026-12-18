@@ -68,8 +68,8 @@ Folders and loose files at the top of `%OneDrive%` are not part of Known Folder 
 **Already copied Documents or Pictures into the Homebase folder?** That works too: they're then ordinary folders inside it. But then don't *also* switch on in-place sync for them in step 5, or every file exists twice.
 
 ### 7. Verify, then clean up
-- Wait for the tray to say **"Up to date"**. That means this PC and your Homebase cloud agree. It doesn't mean other devices have downloaded the files yet. An agent can read the same status for every synced folder:
-  `& "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" status`
+- Wait for the tray to say **"Up to date"**. That means this PC and your Homebase cloud agree. It doesn't mean other devices have downloaded the files yet. An agent can read the same status for every synced folder. Windows doesn't start `hbsync.exe` where it is installed ("Access is denied"), so copy it out and run the copy:
+  `$hbsync = "$env:TEMP\hbsync.exe"; Copy-Item "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" $hbsync -Force; & $hbsync status`
 - Compare file counts and total bytes, source vs. destination. Homebase never syncs some files (`desktop.ini`, `Thumbs.db`, Office `~$*` temp files and others; the list is in [AGENTS.md](AGENTS.md)), so its counts can be a few lower than Windows'.
 - **Duplicates:** compare each `- Copy`/`- Kopi` file with its original by hash. Only remove ones that are identical.
 - **Large deletes:** move them to a holding folder, not the Recycle Bin. If a large delete happens inside a synced folder, Homebase holds it until you confirm in the tray ("Review N deletions…").
@@ -113,7 +113,7 @@ Get-AppxPackage *OneDriveSync* | Remove-AppxPackage
 Delete nothing at onedrive.live.com until step 7 is done.
 
 ### 9. Retire the old OneDrive folder and its links
-Do this only **after** OneDrive is uninstalled *and* Homebase is fully synced: the tray says "Up to date" (step 7), and `hbsync.exe status --json` shows `"state": "idle"`, `"pending": 0`, `"error": null` and `"held_deletes": null` for every folder. `pending` and `error` alone are not enough: both also read so while a sync is still starting or running. (The `done` figure only covers the last sync run, so it's not a total.) While OneDrive is still running, removing its folder counts as deleting your files, and the deletion syncs to OneDrive online.
+Do this only **after** OneDrive is uninstalled *and* Homebase is fully synced: the tray says "Up to date" (step 7), and `& $hbsync status --json` (the copy from step 7) shows `"state": "idle"`, `"pending": 0`, `"error": null` and `"held_deletes": null` for every folder. `pending` and `error` alone are not enough: both also read so while a sync is still starting or running. (The `done` figure only covers the last sync run, so it's not a total.) While OneDrive is still running, removing its folder counts as deleting your files, and the deletion syncs to OneDrive online.
 
 **1. Find what still points to OneDrive.** In our migration, the only hits were:
 - **Quick Access:** 3 pinned folders, plus "frequent folders" that Windows adds by itself. Removing one frequent folder makes Windows promote the next, so repeat until none are left. Use the item's *Remove from Quick Access* verb (Danish: *Fjern fra Hurtig adgang*). `unpinfromhome` didn't work for frequent folders whose target no longer exists. Then pin the new location with `pintohome`.

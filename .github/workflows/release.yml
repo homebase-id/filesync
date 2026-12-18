@@ -583,6 +583,21 @@ jobs:
             throw "the tray isn't running"
           }
           Write-Output "the tray runs ($waited s)"
+          # The command line, as the pages say to run it from this package (docs/user/AGENTS.md):
+          # a copy outside the package, as Windows 10 doesn't start hbsync.exe by its path in
+          # it ("Access is denied", filesync #591; the MSIX has no alias for it).
+          $cli = Join-Path $env:TEMP "hbsync.exe"
+          Copy-Item (Join-Path $p.InstallLocation hbsync.exe) $cli
+          $said = & $cli --version
+          if ($LASTEXITCODE -ne 0 -or "$said" -notmatch '^hbsync \d') { throw "the copied hbsync --version: exit $LASTEXITCODE, '$said'" }
+          Write-Output "the copy: $said"
+          # No folder is set up here: it answers so, from the daemon the tray started or without one.
+          & $cli status
+          Write-Output "the copy's status: exit $LASTEXITCODE"
+          # By its path in the package, for the record (refused on Windows 10, not everywhere).
+          try { & (Join-Path $p.InstallLocation hbsync.exe) --version; Write-Output "by its path: exit $LASTEXITCODE" }
+          catch { Write-Output "by its path: $($_.Exception.Message)" }
+          Remove-Item $cli
           # Its files go to the real LocalAppData (excluded from the package's virtualization).
           if (-not (Test-Path "$env:LOCALAPPDATA\Homebase Filesync\logs")) { throw "no log in LocalAppData" }
           Get-Process homebase-filesync, hbsyncd -ErrorAction SilentlyContinue | Stop-Process -Force
