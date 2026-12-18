@@ -487,6 +487,8 @@ impl Handle {
         if matches!(status.state, State::Starting | State::Syncing) && progress.files_total > 0 {
             status.progress = Some(progress);
         }
+        // As the engine counts it, while a sync runs too: the list is written as it goes.
+        status.synced_added = self.progress.listed.load(Ordering::Relaxed);
         status
     }
 }

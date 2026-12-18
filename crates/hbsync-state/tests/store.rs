@@ -1813,6 +1813,36 @@ fn synced_keeps_the_newest() -> R {
     // Newest first, the oldest two gone.
     assert_eq!(recent, (2..7).rev().map(entry).collect::<Vec<_>>());
     assert_eq!(db.read(|s| s.recent_synced(2))?, vec![entry(6), entry(5)]);
+
+    // A round's entries as it goes, after a mark: only its newest are kept, the older stay.
+    let mark = db.read(|s| s.synced_mark())?;
+    let going: Vec<_> = (7..12).map(entry).collect();
+    for some in [&going[..3], &going[3..]] {
+        db.write(|s| {
+            s.folder().add_synced(some, 500)?;
+            s.folder().keep_synced_after(mark, 2)
+        })?;
+    }
+    let older = || (2..7).rev().map(entry);
+    assert_eq!(
+        db.read(|s| s.recent_synced(10))?,
+        [entry(11), entry(10)]
+            .into_iter()
+            .chain(older())
+            .collect::<Vec<_>>()
+    );
+    // What sums it up in their place, the list kept to its length.
+    db.write(|s| {
+        s.folder().keep_synced_after(mark, 0)?;
+        s.folder().add_synced(&[entry(12)], 5)
+    })?;
+    assert_eq!(
+        db.read(|s| s.recent_synced(10))?,
+        [entry(12)]
+            .into_iter()
+            .chain(older().take(4))
+            .collect::<Vec<_>>()
+    );
     Ok(())
 }
 

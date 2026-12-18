@@ -86,6 +86,9 @@ impl<R: Remote + Clone + 'static> TestClient<R> {
     ) -> Res<Engine> {
         let mut cfg = EngineConfig::new(root, name);
         cfg.check_narrow = true;
+        // A run's commits don't depend on how long it took: a test that looks at the recent
+        // list as a run goes sets it.
+        cfg.exec.told_every = std::time::Duration::MAX;
         configure(&mut cfg)?;
         tweak(&mut cfg);
         let db = db_path(root);

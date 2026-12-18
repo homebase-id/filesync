@@ -1026,3 +1026,54 @@ fn clash_loser_after_stopped_runs(file: &str, parks: bool) -> R {
     assert_eq!(names, expected);
     Ok(())
 }
+
+/// A crash right after each write of the recent list by a run that puts what it does there
+/// as it goes (#589), the write at its end too: the devices converge, and the list names
+/// nothing twice. (Just before such a write is just after another commit: the list's writes
+/// do nothing but that.)
+#[test]
+fn a_crash_after_a_write_of_the_list_as_the_run_goes_converges() -> R {
+    for write in 1.. {
+        let server = server();
+        let telling = |cfg: &mut hbsync_engine::EngineConfig| {
+            cfg.exec.told_every = std::time::Duration::ZERO;
+        };
+        let mut a = Client::with_config(&server, "a", telling)?;
+        let mut b = Client::new(&server, "b")?;
+        a.sync()?;
+        // More in one folder than are listed each by itself at a round's end.
+        for i in 0..11 {
+            a.write(&format!("d/f{i}.txt"), format!("file {i}"))?;
+        }
+        // The list as a second connection reads it (opened before the crash's hook is set),
+        // and how often it changed.
+        let list = Mutex::new((StateDb::open(&a.db_path())?, Vec::new(), 0));
+        let crashed = common::crash(&mut a, common::Kept::All, move |now, _| {
+            if now != Commit::After {
+                return false;
+            }
+            let mut list = list.lock().expect("the list");
+            let listed = list.0.read(|s| s.recent_synced(1000)).expect("a read");
+            if listed != list.1 {
+                (list.1, list.2) = (listed, list.2 + 1);
+            }
+            list.2 == write
+        })?;
+        a.sync()?;
+        b.sync()?;
+        assert_eq!(a.tree_text(""), b.tree_text(""), "write {write}");
+        let listed = StateDb::open(&a.db_path())?.read(|s| s.recent_synced(1000))?;
+        let files: u64 = listed.iter().map(|e| e.files).sum();
+        let mut paths: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        assert_eq!(paths.len(), listed.len(), "write {write}: {listed:?}");
+        assert!(files <= 11, "write {write}: {listed:?}");
+        if !crashed {
+            // Past the run's last write of the list: one as it went and the end's, at least.
+            assert!(write > 2, "the list was written {} times", write - 1);
+            break;
+        }
+    }
+    Ok(())
+}

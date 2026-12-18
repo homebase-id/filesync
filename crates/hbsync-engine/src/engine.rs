@@ -1511,10 +1511,7 @@ impl Engine {
         report.skipped.extend(exec.skipped);
         report.failed.extend(exec.failed);
         report.not_before = crate::time::sooner(report.not_before, exec.not_before);
-        let synced = activity::group(exec.synced, activity::GROUP_OVER);
-        self.db
-            .write(|s| s.folder().add_synced(&synced, activity::KEEP))?;
-        report.synced.extend(synced);
+        report.synced.extend(exec.synced);
         if !exec.rescan.is_empty() {
             // (Not one end of a move: the observer's pass sees both, and is asked. Those
             // left for it already aren't read again meanwhile.)

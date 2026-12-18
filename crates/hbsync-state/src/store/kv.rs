@@ -82,6 +82,15 @@ impl ReadTx<'_> {
         })
         .collect()
     }
+
+    /// A mark in the list: what any folder adds from now on comes after it
+    /// ([`FolderTx::keep_synced_after`]). It is the newest entry's id, and holds as long as
+    /// no id is given twice (`synced.id` is `AUTOINCREMENT`).
+    pub fn synced_mark(&self) -> Result<i64> {
+        Ok(self
+            .prep("SELECT COALESCE(MAX(id), 0) FROM synced")?
+            .query_row([], |r| r.get(0))?)
+    }
 }
 
 impl FolderTx<'_> {
@@ -118,11 +127,18 @@ impl FolderTx<'_> {
                 e.bytes as i64
             ])?;
         }
+        self.keep_synced_after(0, keep)
+    }
+
+    /// Keeps only the newest `keep` of the folder's entries after the mark `after`
+    /// ([`ReadTx::synced_mark`]), those before it untouched: what a round adds as it goes
+    /// (none kept: taken off, for the entries that sum it up).
+    pub fn keep_synced_after(&self, after: i64, keep: usize) -> Result<()> {
         self.prep(
-            "DELETE FROM synced WHERE folder = $F AND id NOT IN \
-                 (SELECT id FROM synced WHERE folder = $F ORDER BY id DESC LIMIT ?1)",
+            "DELETE FROM synced WHERE folder = $F AND id > ?1 AND id NOT IN \
+                 (SELECT id FROM synced WHERE folder = $F ORDER BY id DESC LIMIT ?2)",
         )?
-        .execute([keep as i64])?;
+        .execute([after, keep as i64])?;
         Ok(())
     }
 }

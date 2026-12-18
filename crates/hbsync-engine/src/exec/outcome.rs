@@ -29,7 +29,8 @@ pub(crate) struct ExecReport {
     pub stopped: Option<Stopped>,
     /// A refusal (or a download's strike) was recorded ([`crate::refused`]).
     pub refused: bool,
-    /// What was done, for people (one entry per file or item).
+    /// What was done, for people: one entry per file or item as the run goes, taken together
+    /// at its end ([`crate::activity::group`]), as it is on the recent list then.
     pub synced: Vec<Synced>,
     /// What it learned of the drive, for the account: behind (a remote write refused for the
     /// drive's state, an earlier try of it landed unanswered, an answer that didn't come), or

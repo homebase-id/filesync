@@ -111,6 +111,10 @@ pub enum FailPoint {
     Return,
     /// Making a group of downloads' bytes durable: none of them is put in place.
     Barrier,
+    /// A write of the recent list (the DB busy, say): logged, the run goes on.
+    ListWrite,
+    /// A write of the recent list that finds the state DB damaged: the run ends.
+    ListDamaged,
 }
 
 /// Tests only: how many more times each [`FailPoint`] fails.

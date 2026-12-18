@@ -496,8 +496,8 @@ pub struct FolderStatus {
     /// Notes added since the daemon started (more than [`FolderStatus::recent`] keeps): what
     /// is new since a client last looked.
     pub notes_added: u64,
-    /// Entries added to the recently synced list since the daemon started: a client reads
-    /// the list again ([`Ask::Recent`]) when this changes.
+    /// Moves whenever the recently synced list changes, while a sync runs too: a client
+    /// reads the list again ([`Ask::Recent`]) when it does.
     pub synced_added: u64,
     /// Why there is no live watcher (the folder is then walked every `rescan_secs`).
     pub watcher_error: Option<String>,

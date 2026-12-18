@@ -16,14 +16,28 @@ pub(crate) const GROUP_OVER: usize = 10;
 /// Entries kept in the state DB.
 pub(crate) const KEEP: usize = 500;
 
+/// Entries of a run kept while it goes on, each by itself ([`GROUP_OVER`] counts at its end):
+/// more than anyone shows at once, and few enough to leave the older ones in the list.
+pub(crate) const LIVE: usize = 50;
+
+/// A run puts what it did on the list this far apart at most, and not before it has run
+/// this long: about 11 kB written to the state DB each time (measured: three pages and a
+/// commit), which a run of many small files would otherwise pay per file, and a sync that is
+/// over sooner not at all.
+pub(crate) const TOLD_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How far a sync is, counted as it goes ([`Progress`] when read). Shared with whoever shows
-/// it; started over at each sync.
+/// it; started over at each sync, but for `listed`.
 #[derive(Debug, Default)]
 pub struct Counters {
     pub files_done: AtomicU64,
     pub files_total: AtomicU64,
     pub bytes_done: AtomicU64,
     pub bytes_total: AtomicU64,
+    /// Moves whenever the recent list changes, for as long as these counters live (never
+    /// started over; no count of anything: an entry listed by itself and again in a group
+    /// moves it twice): whoever shows the list reads it again then, while a sync runs too.
+    pub listed: AtomicU64,
 }
 
 impl Counters {

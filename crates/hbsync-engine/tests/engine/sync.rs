@@ -1144,3 +1144,156 @@ fn a_folder_moved_while_its_sync_works_in_it_is_told_by_the_watcher() -> R {
         },
     )
 }
+
+/// The files the DB holds as synced, and the recent list's entries (path, files), newest first.
+type Listed = (u64, Vec<(String, u64)>);
+
+/// [`Listed`] after each commit of a sync of `a`, read through a second connection. The
+/// sync's `held`-th create (a folder's counts) isn't answered before the list has grown:
+/// whatever the machine's pace, the round is still running then. One after the first file's,
+/// or it waits out its twenty seconds.
+fn listed_at_each_commit(a: &mut Client, held: usize) -> common::Res<Vec<Listed>> {
+    use hbsync_state::testkit::{Commit, Hook, on_commit};
+
+    let seen: Arc<Mutex<Vec<Listed>>> = Arc::default();
+    // Opened before the hook is set: its own commits aren't hooked.
+    let mut reader = StateDb::open(&a.db_path())?;
+    let before = reader.read(|s| s.recent_synced(1000))?.len();
+    let reader = Mutex::new(reader);
+    let grown = Arc::new(AtomicBool::new(false));
+    let hook = {
+        let (seen, grown) = (Arc::clone(&seen), Arc::clone(&grown));
+        Hook(Arc::new(move |at| {
+            if at != Commit::After {
+                return;
+            }
+            let now: Listed = (reader.lock().expect("reader"))
+                .read(|s| {
+                    let listed = s.recent_synced(1000)?;
+                    let listed = listed.into_iter().map(|e| (e.path, e.files)).collect();
+                    Ok((s.base_file_count()?, listed))
+                })
+                .expect("a read");
+            if now.1.len() > before {
+                grown.store(true, Ordering::SeqCst);
+            }
+            seen.lock().expect("seen").push(now);
+        }))
+    };
+    let remote = outages::AfterCreates::new(a.remote.clone(), move |made| {
+        // (Not for ever: the test then fails on what it saw.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while made == held && !grown.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+    on_commit(&a.db_path(), Some(hook));
+    a.restart_with(Box::new(remote), |_| {})?;
+    let report = a.sync();
+    on_commit(&a.db_path(), None);
+    report?;
+    let seen = seen.lock().map_err(|_| "poisoned")?.clone();
+    Ok(seen)
+}
+
+/// What [`listed_at_each_commit`] saw before the list was as the sync left it, and that.
+fn till_the_end(seen: &[Listed]) -> common::Res<(&[Listed], &Listed)> {
+    let end = seen.last().ok_or("no commit")?;
+    let first = seen.iter().position(|now| now.1 == end.1).unwrap_or(0);
+    Ok((&seen[..first], end))
+}
+
+/// What a sync has done is in the recent list while its round still runs (#589): a round takes
+/// up to 20,000 items, hours of a first upload, and the list said nothing till it ended. Each
+/// file by itself as it finishes; at the round's end the grouped entry in their place, as
+/// before, what was listed earlier kept.
+#[test]
+fn what_is_synced_is_listed_while_the_round_runs() -> R {
+    let server = server();
+    // Told as each finishes (a daemon's run tells every two seconds).
+    let mut a = Client::with_config(&server, "a", |cfg| {
+        cfg.exec.told_every = std::time::Duration::ZERO;
+    })?;
+    a.write("old.txt", "old")?;
+    a.sync()?;
+    // More in one folder than are listed each by itself at the end.
+    for i in 0..12 {
+        a.write(&format!("d/f{i}.bin"), vec![i; 2000])?;
+    }
+    let seen = listed_at_each_commit(&mut a, 6)?;
+    let (during, end) = till_the_end(&seen)?;
+    // Nothing is listed before it is synced (old.txt is in both counts).
+    for (synced, listed) in during {
+        let files: u64 = listed.iter().map(|(_, files)| files).sum();
+        assert!(
+            files <= *synced,
+            "{files} listed, {synced} synced: {listed:?}"
+        );
+    }
+    // As the round ran: single files, above what was listed before.
+    let old = ("old.txt".to_owned(), 1);
+    let going = during
+        .iter()
+        .map(|(_, listed)| listed)
+        .find(|listed| listed.len() > 1)
+        .ok_or_else(|| format!("none listed before the round's end: {seen:?}"))?;
+    assert_eq!(going.last(), Some(&old), "{going:?}");
+    assert!(
+        going[..going.len() - 1]
+            .iter()
+            .all(|(path, files)| path.starts_with("d/f") && *files == 1),
+        "{going:?}"
+    );
+    // At its end: the folder's one entry, as before.
+    assert_eq!(end.1, [("d".to_owned(), 12), old], "{seen:?}");
+    Ok(())
+}
+
+/// A round that does more than the list shows of it as it goes keeps its newest there, and
+/// takes none of what the list held before off it: the list's length is kept at the round's
+/// end, as before.
+#[test]
+fn a_long_round_leaves_the_older_entries_on_the_list() -> R {
+    use hbsync_types::activity::{Synced, SyncedKind};
+
+    let server = server();
+    let mut a = Client::with_config(&server, "a", |cfg| {
+        cfg.exec.told_every = std::time::Duration::ZERO;
+    })?;
+    a.sync()?;
+    // A full list from earlier syncs.
+    let older: Vec<Synced> = (0..500)
+        .map(|i| Synced {
+            at: 1_700_000_000 + i,
+            kind: SyncedKind::Downloaded,
+            path: format!("older/{i}"),
+            files: 1,
+            bytes: 1,
+        })
+        .collect();
+    StateDb::open(&a.db_path())?.write(|s| s.folder().add_synced(&older, 500))?;
+    // 120 files, ten a folder: none are taken together.
+    for i in 0..120 {
+        a.write(&format!("n{}/f{i}.txt", i % 12), "new")?;
+    }
+    let seen = listed_at_each_commit(&mut a, 100)?;
+    let counts = |listed: &[(String, u64)]| {
+        let older = listed
+            .iter()
+            .filter(|(p, _)| p.starts_with("older/"))
+            .count();
+        (listed.len() - older, older)
+    };
+    let (during, end) = till_the_end(&seen)?;
+    // As it goes: its newest 50 at most, and all the older ones.
+    let mut most = 0;
+    for (_, listed) in during {
+        let (new, older) = counts(listed);
+        assert!(new <= 50 && older == 500, "{new} new, {older} older");
+        most = most.max(new);
+    }
+    assert!(most > 0, "none listed before the round's end");
+    // At its end: all it did, and the list as long as it is kept.
+    assert_eq!(counts(&end.1), (120, 380));
+    Ok(())
+}

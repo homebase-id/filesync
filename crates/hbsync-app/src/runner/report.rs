@@ -340,7 +340,6 @@ pub(super) fn record(
         adopted: report.adopted,
     });
     add_notes(&mut s.recent, &mut s.notes_added, notes, at);
-    s.synced_added += report.synced.len() as u64;
 }
 
 /// Adds `notes`, made at `at` (Unix seconds), to a folder's or an account's `recent` ones,

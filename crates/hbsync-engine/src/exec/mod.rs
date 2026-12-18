@@ -21,7 +21,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hbsync_fileio::FileIoError;
 use hbsync_platform::name::name_key;
@@ -59,6 +59,9 @@ pub struct ExecConfig {
     /// waits: the next request would most likely fail the same way.
     pub retry_pause: Duration,
     pub transfer: TransferConfig,
+    /// How far apart a run puts what it did on the recent list ([`activity::TOLD_EVERY`];
+    /// none: as each is done).
+    pub told_every: Duration,
     /// Tests only: where the run fails or stops as if it crashed (none without `testkit`).
     pub hooks: Hooks,
 }
@@ -69,6 +72,7 @@ impl Default for ExecConfig {
             attempts: 4,
             retry_pause: Duration::from_millis(500),
             transfer: TransferConfig::default(),
+            told_every: activity::TOLD_EVERY,
             hooks: Hooks::default(),
         }
     }
@@ -93,6 +97,12 @@ pub(crate) struct Executor<'a> {
     progress: Arc<Counters>,
     /// The transfers already in `progress`'s total.
     counted: HashSet<NodeId>,
+    /// What the run put on the recent list as it went ([`Executor::tell`]): how many of the
+    /// report's entries, after which mark in the list (none: nothing yet), and when it last
+    /// did, or began.
+    told: usize,
+    listed_after: Option<i64>,
+    told_at: Instant,
     /// The transfer being recorded moved none of its bytes, the other side holding them: an
     /// upload that sent its header alone ([`Executor::prepare_upload`]), a download that set
     /// the executable bit in place ([`Executor::bit_in_place`]). For the operation handled
@@ -241,6 +251,9 @@ impl<'a> Executor<'a> {
             stop: None,
             progress: Arc::default(),
             counted: HashSet::new(),
+            told: 0,
+            listed_after: None,
+            told_at: Instant::now(),
             no_bytes: false,
             parents: HashMap::new(),
             refusals: Refusals::default(),
@@ -330,6 +343,7 @@ impl<'a> Executor<'a> {
     /// Runs a plan's operations, in order.
     pub(crate) fn run(mut self, ops: Vec<Op>) -> Result<ExecReport, StateError> {
         self.run_ops(ops)?;
+        self.list_grouped()?;
         self.report.on_their_way = self.on_their_way;
         Ok(self.report)
     }
@@ -442,6 +456,72 @@ impl<'a> Executor<'a> {
             if self.crashed {
                 return Err(StateError::Conflict("crash point reached".into()));
             }
+            self.tell()?;
+        }
+        Ok(())
+    }
+
+    /// Puts what the run did since it last told on the recent list, each entry by itself, for
+    /// whoever looks while the run goes on: a round of a first upload takes hours (#589). No
+    /// more often than [`ExecConfig::told_every`]. The run's newest [`activity::LIVE`] are
+    /// kept, above the newest [`activity::KEEP`] of what the list held before.
+    fn tell(&mut self) -> Result<(), StateError> {
+        let new = &self.report.synced[self.told..];
+        if new.is_empty() || self.told_at.elapsed() < self.cfg.told_every {
+            return Ok(());
+        }
+        // Tried again no sooner, written or not.
+        self.told_at = Instant::now();
+        let kept = &new[new.len().saturating_sub(activity::LIVE)..];
+        let mark = self.listed_after;
+        let wrote = write_list(self.db, &self.cfg.hooks, |s| {
+            let mark = mark.map_or_else(|| s.synced_mark(), Ok)?;
+            // Room for them among the run's first: the list's own length is kept by taking
+            // its oldest off, which were there before the run.
+            s.folder()
+                .keep_synced_after(mark, activity::LIVE - kept.len())?;
+            s.folder()
+                .add_synced(kept, activity::KEEP + activity::LIVE)?;
+            Ok(mark)
+        })?;
+        let Some(mark) = wrote else {
+            return Ok(());
+        };
+        self.listed_after = Some(mark);
+        self.progress
+            .listed
+            .fetch_add(new.len() as u64, Ordering::Relaxed);
+        self.told = self.report.synced.len();
+        Ok(())
+    }
+
+    /// The run's entries taken together ([`activity::group`]), on the list in place of those
+    /// it put there as it went: those are left where they are the same (all of them there,
+    /// none grouped, none dropped; the list may then be [`activity::LIVE`] longer than it is
+    /// kept, till a later run's end).
+    fn list_grouped(&mut self) -> Result<(), StateError> {
+        let each = self.report.synced.len();
+        let synced = std::mem::take(&mut self.report.synced);
+        self.report.synced = activity::group(synced, activity::GROUP_OVER);
+        let synced = &self.report.synced;
+        let as_listed = match self.listed_after {
+            Some(_) => self.told == each && synced.len() == each && each <= activity::LIVE,
+            // Nothing done that the list shows: nothing to write.
+            None => synced.is_empty(),
+        };
+        if as_listed {
+            return Ok(());
+        }
+        let mark = self.listed_after;
+        let wrote = write_list(self.db, &self.cfg.hooks, |s| {
+            if let Some(mark) = mark {
+                s.folder().keep_synced_after(mark, 0)?;
+            }
+            s.folder().add_synced(synced, activity::KEEP)
+        })?;
+        if wrote.is_some() {
+            let added = synced.len() as u64;
+            self.progress.listed.fetch_add(added, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -778,12 +858,22 @@ impl<'a> Executor<'a> {
             transfer,
             Some(&progress.bytes_done),
             halt.as_deref(),
+            // (None: every result is told as it comes.)
+            Some(self.cfg.told_every).filter(|every| !every.is_zero()),
             jobs,
             |ran| {
                 if first_error.is_some() {
                     return false;
                 }
-                if let Err(e) = self.commit_ran(ran, &mut pending) {
+                // With none, when nothing finished for a while: what did before isn't left
+                // untold for as long as a large file takes.
+                // (No write of the list after a crash point: the run is over.)
+                let committed = self.commit_ran(ran, &mut pending);
+                let told = committed.and_then(|()| match self.crashed {
+                    true => Ok(()),
+                    false => self.tell(),
+                });
+                if let Err(e) = told {
                     first_error = Some(e);
                 }
                 first_error.is_none() && !self.should_stop() && !self.schedule.backing_off()
@@ -1133,6 +1223,32 @@ fn in_its_folder(
         Some(row) if row.kind == NodeKind::Folder => folder_still(disk, folder, &row).map(Some),
         _ => Ok(None),
     })
+}
+
+/// A write of the recent list, which is for people to look at: one that fails is logged and
+/// fails no run (`None`), unless it shows the state DB can't be used at all
+/// ([`StateError::unusable`]): that ends the run as any write's does, and the account sets the
+/// file aside.
+fn write_list<T>(
+    db: &mut StateDb,
+    hooks: &Hooks,
+    write: impl FnOnce(&hbsync_state::Store<'_>) -> Result<T, StateError>,
+) -> Result<Option<T>, StateError> {
+    let wrote = if hooks.fails(FailPoint::ListDamaged) {
+        Err(StateError::Damaged("a test's fault".into()))
+    } else if hooks.fails(FailPoint::ListWrite) {
+        Err(StateError::Conflict("a test's fault".into()))
+    } else {
+        db.write(write)
+    };
+    match wrote {
+        Ok(done) => Ok(Some(done)),
+        Err(e) if e.unusable().is_some() => Err(e),
+        Err(e) => {
+            tracing::warn!("the recently synced list wasn't written: {e}");
+            Ok(None)
+        }
+    }
 }
 
 /// The skip for an item that isn't placed in `folder`, which is no longer the one synced
