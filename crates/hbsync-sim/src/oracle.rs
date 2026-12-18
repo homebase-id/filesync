@@ -711,8 +711,11 @@ impl Sim {
                 }
             }
             // What the engine's plan leaves out, its base kept where it is: what waits, on
-            // the drive or here, and the orphans that wait.
-            let out_of_plan: BTreeSet<NodeId> = (waiting.iter().copied())
+            // the drive or here, the orphans that wait, and (below) what lost its name where
+            // none is renamed on the drive for it, with what is in it (`leave_out`; here all
+            // that is set aside with it, also what the drive has elsewhere, which the engine
+            // plans: more than it leaves out).
+            let mut out_of_plan: BTreeSet<NodeId> = (waiting.iter().copied())
                 .chain(orphan_out.iter().copied())
                 .chain(aside.iter().copied())
                 .collect();
@@ -752,6 +755,7 @@ impl Sim {
                 }
                 let blobs = (&ledger.blobs, &mut kept_here);
                 let left_out = set_aside(n, &mut visible, &mut synced, &mut base, blobs);
+                out_of_plan.extend(&left_out);
                 // Left out here: this client's tag changes of it aren't sent meanwhile.
                 waits_on.extend(left_out.into_iter().map(|n| (c, n)));
             }
@@ -800,6 +804,7 @@ impl Sim {
                 while let Some(n) = held.pop() {
                     let blobs = (&ledger.blobs, &mut kept_here);
                     for aside in set_aside(n, &mut visible, &mut synced, &mut base, blobs) {
+                        out_of_plan.insert(aside);
                         let Some((folder, name)) = place(&client.local, aside) else {
                             continue;
                         };
@@ -850,10 +855,13 @@ impl Sim {
             // The base of a folder this client no longer syncs and holds nothing of (let go:
             // a name it ignores, §10; read-only, one the drive holds that isn't shared with
             // it, §13) stays while the base of what its plan leaves out is below it (what
-            // waits, here or not: its base is kept where it waits, and a base is a tree).
-            // Forgotten once that one is planned again. (Not for one below it that the drive
-            // refused, or that lost a name: the engine plans those, and the folder with
-            // them.)
+            // waits, here or not, and what lost its name: its base is kept where it is, and
+            // a base is a tree). Forgotten once that one is planned again. (Not for one
+            // below it that the drive refused: the engine plans those, and the folder with
+            // them.) Allowed, not asked for, and of any folder not synced and not here:
+            // the engine keeps the base of one it masks (in Recently deleted too, or out of
+            // the scope) or, read-only, one the drive has, and settles away that of one
+            // gone from the drive; which is which takes the engine's masks.
             for n in out_of_plan {
                 if !client.base.contains(n) {
                     continue;

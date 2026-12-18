@@ -4,7 +4,7 @@
 
 use hbsync_sim::{Action, Event, Sim};
 
-use super::{act, add_to, settle, share, top};
+use super::{act, add_to, settle, share, sync, top};
 
 /// The owner turns the share of `path` to editing (or back to reading).
 fn turn(sim: &mut Sim, path: &str) {
@@ -375,13 +375,9 @@ fn a_file_left_out_for_its_name_makes_no_conflict_copy_meanwhile() {
     assert_eq!(sim.local_hash(0, theirs), sim.drive_hash(theirs));
 }
 
-/// The member's sync: planned and run till its plan is done (what waits is left for the
-/// next).
+/// The member's sync ([`sync`]).
 fn sync_member(sim: &mut Sim) {
-    sim.run(&[Event::Plan { client: 2 }]);
-    while !sim.planned(2).is_empty() {
-        sim.run(&[Event::Step { client: 2 }]);
-    }
+    sync(sim, 2);
 }
 
 /// The sharer's server takes every write the member's server holds on its way, in order.
@@ -564,6 +560,51 @@ fn a_delete_stands_though_the_files_folder_is_shared_since() {
     settle(&mut sim);
     assert_eq!(sim.server_paths(), ["a", "b"]);
     assert_eq!(sim.local_paths(2), ["b"]);
+}
+
+/// A file left out for its name with nothing of it here, its base in a folder the member has
+/// let go since. The member renames `b` to `d` and deletes `b/a`, both on their way. Once
+/// they land, the owner's other computer, which ignores `d`, keeps its folder as a new `b`
+/// and puts the file back in it, a folder that isn't shared: the member, which hasn't
+/// settled its delete yet, reads the file at its top, where its own `a` is, so the file is
+/// left out. The member ignores `d` by then (§10): the folder's base stays while the file's
+/// is below it, a base being a tree (the oracle let it stay only for what waits, and called
+/// the member's base not settled). Once the name is free the file comes down, and the
+/// folder's base goes.
+#[test]
+fn a_folder_let_go_keeps_its_base_for_a_file_left_out_for_its_name() {
+    let mut sim = owned(&["a", "b", "b/a"]);
+    sim.hold_member_writes(true);
+    let folder = sim.item(2, "b").expect("b");
+    let file = sim.item(2, "b/a").expect("b/a");
+    rename(&mut sim, "b", "", 5);
+    let node = sim.pick(2, file, false).expect("its pick");
+    sim.run(&[act(2, Action::Delete { node })]);
+    sync_member(&mut sim);
+    assert_eq!(sim.writes_on_their_way(), 2);
+    sim.run(&[act(2, Action::ToggleIgnore)]);
+    deliver_all(&mut sim);
+    assert_eq!(sim.server_paths(), ["a", "d"]);
+    sync(&mut sim, 1);
+    assert_eq!(sim.server_paths(), ["a", "b", "b/a", "d"]);
+    settle(&mut sim);
+    assert_eq!(
+        sim.local_paths(2),
+        ["a", "d"],
+        "left out, and `d` kept here"
+    );
+    assert_eq!(sim.local_hash(2, file), None);
+    assert!(sim.planned(2).is_empty(), "{:?}", sim.planned(2));
+    assert!(
+        sim.base_tags(2, folder).is_some(),
+        "the folder's base stays"
+    );
+    assert!(sim.base_tags(2, file).is_some(), "with the file's below it");
+    move_on(&mut sim, 0, "a", "", 3);
+    settle(&mut sim);
+    assert_eq!(sim.local_paths(2), ["a", "c.txt", "d"]);
+    assert_eq!(sim.local_hash(2, file), sim.drive_hash(file));
+    assert!(sim.base_tags(2, folder).is_none(), "forgotten");
 }
 
 /// The member makes a folder in a folder shared for editing and moves a file of that folder

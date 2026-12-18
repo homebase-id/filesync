@@ -259,11 +259,11 @@ impl Reconciler<'_> {
                     || (self.masking.read_only && remote.is_some());
                 if needs_settle && target.is_none() && unsynced {
                     // A detached node's base goes with the detach. And a base stays while
-                    // one below it does that this plan leaves alone (what waits, out of the
-                    // plan: its base is kept where it is): the executor holds a folder's
-                    // forgetting till its children's bases are gone, and held it at every
-                    // sync, for as long as the wait lasted. Forgotten once that one is
-                    // planned again.
+                    // one below it does that this plan leaves alone (what waits, or is left
+                    // out for its name and stays as it is here, out of the plan: its base is
+                    // kept where it is): the executor holds a folder's forgetting till its
+                    // children's bases are gone, and held it at every sync, for as long as
+                    // the wait lasted. Forgotten once that one is planned again.
                     if !self.masks.detached.contains_key(&node)
                         && !self.base_kept_below(node, &mut kept_below)
                     {
