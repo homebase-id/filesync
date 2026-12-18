@@ -2078,6 +2078,47 @@ fn the_recently_synced_list_follows_the_syncs() -> R {
     Ok(())
 }
 
+/// A sync stopped by a pause is gone on with at resume, with its counts: what is shown
+/// doesn't start over with what was left (#588).
+#[test]
+fn progress_goes_on_after_a_pause() -> R {
+    let server = server();
+    let dir = tempfile::tempdir()?;
+    let root = set_up(&dir.path().canonicalize()?.join("sync"))?;
+    // One sync of all three, one transfer at a time: the small one is up at once, each big
+    // one takes three seconds.
+    std::fs::write(root.join("small.txt"), "1")?;
+    std::fs::write(root.join("big1.bin"), vec![7u8; 900_000])?;
+    std::fs::write(root.join("big2.bin"), vec![7u8; 900_000])?;
+    let mut cfg = RunnerConfig::new(&root, &db_of(&root), &"test.example".into(), "a");
+    cfg.tweak = Some(|c| {
+        c.exec.transfer.max_bytes_per_sec = Some(300_000);
+        c.exec.transfer.workers = 1;
+    });
+    let (handle, _thread) = spawn(cfg, &server)?;
+    wait_until("small.txt is up, a big one going", || {
+        handle
+            .status()
+            .progress
+            .is_some_and(|p| p.files_done == 1 && p.bytes_done > 1)
+    })?;
+    // The pause lets the one under way finish; the other waits for the resume.
+    handle.send(Command::Pause(Pause::UNTIL_RESUMED));
+    wait_until("it is paused", || handle.status().state == State::Paused)?;
+    handle.send(Command::Resume);
+    let mut seen = None;
+    wait_until("it syncs again", || {
+        let status = handle.status();
+        seen = status.progress.filter(|_| status.state == State::Syncing);
+        seen.is_some()
+    })?;
+    let p = seen.ok_or("no progress")?;
+    assert_eq!((p.files_done, p.files_total), (2, 3), "{p:?}");
+    assert_eq!(p.bytes_total, 1_800_001, "{p:?}");
+    handle.send(Command::Stop);
+    Ok(())
+}
+
 /// The first sync runs inside start-up: its progress shows, and it is `Syncing` then, not
 /// `Starting` (#588: a first upload takes hours).
 #[test]

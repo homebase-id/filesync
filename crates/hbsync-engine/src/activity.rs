@@ -75,41 +75,106 @@ impl Counters {
     }
 }
 
-/// What a sync's totals hold and isn't done yet, by node, with whether its bytes are in
-/// them: each file and its bytes once, however many rounds plan it (a sync plans its dirty
-/// nodes page by page, round after round, and what a round leaves undone is planned again by
-/// a later one: filesync #588). A node done is forgotten: planned again after that, it is
-/// new work, counted again. So it holds what is planned and not done: a page's nodes and
-/// what is stuck, 17 bytes a node in a table up to half empty.
+/// What a sync's totals hold and isn't done yet: each operation that shows ([`kind_of`]), by
+/// its node and kind, with the bytes counted for it. Each once, however many rounds plan it
+/// (a sync plans its dirty nodes page by page, round after round, and what a round leaves
+/// undone is planned again by a later one: filesync #588), its bytes as the last plan saw
+/// them. One done is forgotten: planned again after that, it is new work, counted again. So
+/// it holds what is planned and not done: a page's and what is stuck, about 40 bytes each
+/// in a table up to half empty.
 #[derive(Debug, Default)]
-pub(crate) struct Counted(HashMap<NodeId, bool>);
+pub(crate) struct Counted(HashMap<(NodeId, SyncedKind), Option<u64>>);
 
 impl Counted {
-    /// Whether `node`, planned now, is one more file for the total: not in it, or done
+    /// Whether `node`'s `kind`, planned now, is one more for the total: not in it, or done
     /// since it was counted.
-    pub(crate) fn file(&mut self, node: NodeId) -> bool {
-        match self.0.entry(node) {
+    fn file(&mut self, node: NodeId, kind: SyncedKind) -> bool {
+        match self.0.entry((node, kind)) {
             Entry::Vacant(new) => {
-                new.insert(false);
+                new.insert(None);
                 true
             }
             Entry::Occupied(_) => false,
         }
     }
 
-    /// Whether `node`'s bytes are still to be added to the total. Not those of a node that
-    /// isn't counted as a file ([`Counted::file`] comes first: every transfer shows,
-    /// [`kind_of`]): it was done since, by another operation of the same plan, and its bytes
-    /// were counted with the plan.
-    pub(crate) fn bytes(&mut self, node: NodeId) -> bool {
-        self.0
-            .get_mut(&node)
-            .is_some_and(|bytes| !std::mem::replace(bytes, true))
+    /// The bytes counted for `node`'s `kind` are `size` from now on: what they were (none,
+    /// when not counted yet), for one in the total; `None` for one that isn't (done since).
+    fn bytes(&mut self, node: NodeId, kind: SyncedKind, size: u64) -> Option<u64> {
+        let counted = self.0.get_mut(&(node, kind))?;
+        Some(counted.replace(size).unwrap_or(0))
     }
 
-    /// Whether `node`, done now, is one more file done: counted, and not done since.
-    pub(crate) fn done(&mut self, node: NodeId) -> bool {
-        self.0.remove(&node).is_some()
+    /// Whether `node`'s `kind`, done now, is one more done: counted, and not done since.
+    fn done(&mut self, node: NodeId, kind: SyncedKind) -> bool {
+        self.0.remove(&(node, kind)).is_some()
+    }
+
+    /// What is counted of `node`, of any kind, done now without its operation: how many,
+    /// and their bytes.
+    fn done_otherwise(&mut self, node: NodeId) -> (u64, u64) {
+        let (mut files, mut bytes) = (0, 0);
+        for kind in SyncedKind::ALL {
+            if let Some(counted) = self.0.remove(&(node, kind)) {
+                files += 1;
+                bytes += counted.unwrap_or(0);
+            }
+        }
+        (files, bytes)
+    }
+}
+
+impl Counters {
+    /// `node`'s `kind` was planned: one more file for the total, unless an earlier round of
+    /// the sync counted it and it isn't done.
+    pub(crate) fn planned(&self, nodes: impl Iterator<Item = (NodeId, SyncedKind)>) {
+        let new = {
+            let mut counted = crate::lock(&self.counted);
+            nodes
+                .filter(|(node, kind)| counted.file(*node, *kind))
+                .count()
+        };
+        self.files_total.fetch_add(new as u64, Ordering::Relaxed);
+    }
+
+    /// The transfers `sizes` (node, kind, bytes) are in the total with these bytes from now
+    /// on: added for one not counted yet, put right for one planned before at another size
+    /// (a file that grew meanwhile).
+    pub(crate) fn sized(&self, sizes: impl Iterator<Item = (NodeId, SyncedKind, u64)>) {
+        let (mut more, mut less) = (0u64, 0u64);
+        {
+            let mut counted = crate::lock(&self.counted);
+            for (node, kind, size) in sizes {
+                if let Some(was) = counted.bytes(node, kind, size) {
+                    more += size.saturating_sub(was);
+                    less += was.saturating_sub(size);
+                }
+            }
+        }
+        self.bytes_total.fetch_add(more, Ordering::Relaxed);
+        self.bytes_total.fetch_sub(less, Ordering::Relaxed);
+    }
+
+    /// `node`'s `kind` is done: one more file done, if it was counted and not done since.
+    pub(crate) fn done(&self, node: NodeId, kind: SyncedKind) {
+        if crate::lock(&self.counted).done(node, kind) {
+            self.files_done.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// `node` is as it should be without the operations counted for it (an upload that
+    /// landed though its answer was lost, settled by a later plan; an item this device
+    /// stopped syncing): they are done, with their bytes, which nothing moved since they
+    /// were counted (a failed upload's come off the count, [`crate::transfer`]).
+    pub(crate) fn done_otherwise(&self, node: NodeId) {
+        let (files, bytes) = crate::lock(&self.counted).done_otherwise(node);
+        self.files_done.fetch_add(files, Ordering::Relaxed);
+        self.bytes_done.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Whether anything counted isn't done.
+    pub(crate) fn any_left(&self) -> bool {
+        !crate::lock(&self.counted).0.is_empty()
     }
 }
 
@@ -220,18 +285,37 @@ pub(crate) fn group(entries: Vec<Synced>, over: usize) -> Vec<Synced> {
 mod tests {
     use super::*;
 
-    /// A node is one file and its bytes once, however often it is planned, till it is done;
-    /// planned after that, it is new work.
+    /// An operation is one file and its bytes once, however often it is planned, till it is
+    /// done; planned after that, it is new work. Its bytes are what the last plan saw.
     #[test]
-    fn a_node_counts_once_till_it_is_done() {
-        let mut counted = Counted::default();
-        let node = NodeId::ROOT;
-        assert!(counted.file(node) && !counted.file(node));
-        assert!(counted.bytes(node) && !counted.bytes(node));
-        assert!(counted.done(node) && !counted.done(node), "done once");
-        assert!(counted.file(node) && counted.bytes(node), "planned again");
-        assert!(counted.done(node));
-        assert!(!counted.done(NodeId::OUTSIDE), "never counted");
+    fn what_is_planned_counts_once_till_it_is_done() {
+        let c = Counters::default();
+        let (node, up, moved) = (NodeId::ROOT, SyncedKind::Uploaded, SyncedKind::MovedLocally);
+        let plan = || {
+            c.planned([(node, up), (node, moved)].into_iter());
+            c.sized([(node, up, 10)].into_iter());
+        };
+        plan();
+        plan();
+        assert_eq!((c.get().files_total, c.get().bytes_total), (2, 10));
+        // Grown since: the total follows.
+        c.sized([(node, up, 25)].into_iter());
+        assert_eq!(c.get().bytes_total, 25);
+        // The move is done; the upload, planned again, isn't counted again.
+        c.done(node, moved);
+        c.done(node, moved);
+        c.planned([(node, up)].into_iter());
+        assert_eq!((c.get().files_done, c.get().files_total), (1, 2));
+        // Settled without its upload: done, with its bytes.
+        c.done_otherwise(node);
+        assert_eq!((c.get().files_done, c.get().bytes_done), (2, 25));
+        assert!(!c.any_left());
+        // Done, it isn't sized (its bytes were counted with its plan); planned again, it is
+        // new work.
+        c.sized([(node, up, 7)].into_iter());
+        assert_eq!(c.get().bytes_total, 25);
+        plan();
+        assert_eq!((c.get().files_total, c.get().bytes_total), (4, 35));
     }
 
     fn entry(kind: SyncedKind, path: &str, bytes: u64) -> Synced {

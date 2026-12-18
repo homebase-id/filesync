@@ -272,8 +272,8 @@ pub struct Engine {
     held: HeldDeletes,
     /// How far the current sync is.
     progress: Arc<Counters>,
-    /// The last sync was cut short (its round limit, a stop) with work left: the next one goes
-    /// on where it stopped, and with its counts ([`Engine::goes_on`]).
+    /// The last sync was cut short (its round limit, a stop, a failure) with work left: the
+    /// next one goes on where it stopped, and with its counts ([`Engine::goes_on`]).
     goes_on: bool,
     /// Nodes whose placement records the current sync pass rescanned for: each once (a file
     /// that can't be hashed yet isn't read again every round).
@@ -468,11 +468,12 @@ impl Engine {
         Arc::clone(&self.progress)
     }
 
-    /// Whether the next sync goes on where the last one stopped: that one was cut short (by
-    /// its round limit, as a first upload larger than a sync's rounds take is, or by a stop)
-    /// with work left. It keeps the last one's counts then, so what is shown doesn't start
-    /// over with what is left (filesync #588). Not after a sync that ended by itself, with
-    /// work left or not: what is tried again then is counted anew.
+    /// Whether the next sync goes on where the last one stopped: that one was cut short with
+    /// work left, by its round limit (as a first upload larger than a sync's rounds take
+    /// is), by a stop (a pause), or by failing (the drive out of reach). It keeps the last
+    /// one's counts then, so what is shown doesn't start over with what is left (filesync
+    /// #588). Not after a sync that ended by itself, with work left or not: what is tried
+    /// again then is counted anew.
     pub fn goes_on(&self) -> bool {
         self.goes_on
     }
@@ -985,6 +986,9 @@ impl Engine {
             // What it did before is told all the same (its conflicts: their copies are made):
             // [`Engine::take_unreported`]. Kept only when there is something to tell.
             Err(e) => {
+                // Broken off (the drive out of reach, say) with what it counted not all done:
+                // the sync that tries again goes on with the counts.
+                self.goes_on = self.progress.any_left();
                 // Refused: the account asks nothing more until the user acts ([`Drive::deny`]).
                 self.drive.latch(e.refusal(), &e);
                 self.drive.hold(e.retry_after());
@@ -1081,8 +1085,15 @@ impl Engine {
         }
         report.unfinished = !swept
             || (report.pending > 0 && !(report.skipped.is_empty() && report.failed.is_empty()));
-        // Cut short with work left: the next sync goes on from there, with these counts.
-        self.goes_on = cut && report.unfinished;
+        // Cut short with work left: the next sync goes on from there, with these counts. By
+        // its round limit, if it did something (one that did nothing isn't an upload under
+        // way: a dirty set that stays would keep the counts for good); by a stop (a pause),
+        // whatever it did.
+        self.goes_on = cut
+            && match report.stopped {
+                true => report.pending > 0,
+                false => report.unfinished && report.ops_done > 0,
+            };
         if !self.goes_on {
             self.progress.forget();
         }

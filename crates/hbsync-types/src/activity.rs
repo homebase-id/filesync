@@ -46,6 +46,15 @@ pub enum SyncedKind {
 }
 
 impl SyncedKind {
+    pub const ALL: [SyncedKind; 6] = [
+        SyncedKind::Uploaded,
+        SyncedKind::Downloaded,
+        SyncedKind::MovedRemotely,
+        SyncedKind::MovedLocally,
+        SyncedKind::DeletedRemotely,
+        SyncedKind::DeletedLocally,
+    ];
+
     /// The item is gone from where it was (here or on Homebase).
     pub fn removes(self) -> bool {
         matches!(

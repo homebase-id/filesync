@@ -24,6 +24,7 @@ use hbsync_platform::Fingerprint;
 use hbsync_remote::{
     Answers, BATCH_FILES, ErrorClass, NodeMeta, Pace, Planned, Remote, RemoteError, Upload,
 };
+use hbsync_types::activity::SyncedKind;
 use hbsync_types::{ContentHash, NodeId, RemoteFileId, Target, Written};
 
 use crate::policy::{InRun, policy};
@@ -95,6 +96,31 @@ impl Throttle {
 pub(crate) struct Meter<'a> {
     pub throttle: Option<Throttle>,
     pub moved: Option<&'a AtomicU64>,
+}
+
+/// One upload's bytes through a [`Meter`], counted for themselves too: an upload has no
+/// resume, so what a try that fails sent is sent again by the next, and comes off the count
+/// of bytes moved (filesync #588: bytes done ran ahead of the total). A download's stay: its
+/// partial file is gone on with.
+struct OneUpload<'a> {
+    meter: &'a Meter<'a>,
+    sent: AtomicU64,
+}
+
+impl Pace for OneUpload<'_> {
+    fn take(&self, bytes: usize) {
+        self.meter.take(bytes);
+        self.sent.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
+
+impl OneUpload<'_> {
+    /// The try failed: none of its bytes count as moved.
+    fn failed(&self) {
+        if let Some(moved) = self.meter.moved {
+            moved.fetch_sub(self.sent.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+    }
 }
 
 /// Uploads: the remote paces what it sends.
@@ -217,6 +243,16 @@ impl Job {
         match self {
             Job::Download(Download { size, .. }) | Job::Upload { size, .. } => *size,
             Job::Meta { .. } => 0,
+        }
+    }
+
+    /// What a job that moves bytes shows as once done ([`crate::activity::kind_of`] of its
+    /// operation).
+    pub fn shows(&self) -> Option<SyncedKind> {
+        match self {
+            Job::Download(_) => Some(SyncedKind::Downloaded),
+            Job::Upload { .. } => Some(SyncedKind::Uploaded),
+            Job::Meta { .. } => None,
         }
     }
 
@@ -533,13 +569,21 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
                     unchanged: &unchanged,
                 },
             };
+            let sent = OneUpload {
+                meter,
+                sent: AtomicU64::new(0),
+            };
             let upload = Some(Upload {
                 hash,
                 size: *size,
                 reader: &mut reader,
-                pace: Some(meter),
+                pace: Some(&sent),
             });
-            match write(remote, meta, target.as_ref(), *from, upload) {
+            let written = write(remote, meta, target.as_ref(), *from, upload);
+            if written.is_err() {
+                sent.failed();
+            }
+            match written {
                 // Its change time from before the read: one that moved while it was read
                 // (its bytes with it, maybe) differs from the row's at the next scan.
                 Ok(written) => Ok(JobResult::Written(written, Some(before.ctime_ns))),

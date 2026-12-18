@@ -1069,9 +1069,11 @@ Replies:
   `{"desktop":"<uuid>"}`), `sharer` where it holds what another identity shares with the
   account (that identity; left out otherwise: such a folder is read-only, sync semantics
   §13, and never the main folder, whatever its `kind`), `state`, `progress` (while `syncing`,
-  once the sync has a plan: each file and its bytes once, however many rounds plan it; its
+  once the sync has a plan: each file and its bytes once, however many rounds plan it, its
+  bytes as the last plan saw them, and those of an upload that broke off taken back; its
   totals grow as each batch of up to 20,000 items is planned, and a sync that goes on where
-  the last one was cut short, by its round limit or a pause, keeps that one's counts), `paused_until`, `held_deletes`, and `notes_added` and `synced_added`, which tell
+  the last one was cut short, by its round limit, a pause or a failure, keeps that one's
+  counts), `paused_until`, `held_deletes`, and `notes_added` and `synced_added`, which tell
   a client that there is something new: `notes_added` counts the notes, `synced_added` moves
   whenever the recently synced list changes (while a sync runs too; it counts nothing). The
   main folder of an account other identities share with

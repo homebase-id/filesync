@@ -346,15 +346,11 @@ impl<'a> Executor<'a> {
     }
 
     fn run_ops(&mut self, ops: Vec<Op>) -> Result<(), StateError> {
-        // Each file once a sync: one an earlier round left undone is in the total already.
-        let visible = ops.iter().filter(|op| activity::kind_of(op).is_some());
-        let new = {
-            let mut counted = crate::lock(&self.progress.counted);
-            visible.filter(|op| counted.file(op.node())).count()
-        };
-        self.progress
-            .files_total
-            .fetch_add(new as u64, Ordering::Relaxed);
+        // Each once a sync: one an earlier round left undone is in the total already.
+        let visible = ops
+            .iter()
+            .filter_map(|op| Some((op.node(), activity::kind_of(op)?)));
+        self.progress.planned(visible);
         self.count_bytes(&ops)?;
         self.schedule.load(ops);
         let mut batch = Batch::default();
@@ -744,13 +740,15 @@ impl<'a> Executor<'a> {
     /// Adds what `op` did to the report, for people: transfers, moves and deletes. `gone`:
     /// the path of an item it removed, taken before it ran (its rows may be gone now).
     fn record(&mut self, op: &Op, gone: Option<String>, no_bytes: bool) -> Result<(), StateError> {
+        let node = op.node();
         let Some(kind) = activity::kind_of(op) else {
+            // What was counted for the node and isn't to do any more.
+            if matches!(op, Op::Settle { .. } | Op::Forget { .. }) {
+                self.progress.done_otherwise(node);
+            }
             return Ok(());
         };
-        let node = op.node();
-        if crate::lock(&self.progress.counted).done(node) {
-            self.progress.files_done.fetch_add(1, Ordering::Relaxed);
-        }
+        self.progress.done(node, kind);
         let (path, bytes) = match gone {
             Some(path) => (Some(path), 0),
             None => self.db.read(|s| {
@@ -797,21 +795,15 @@ impl<'a> Executor<'a> {
                     }
                     _ => s.local_by_node(node)?.map(|row| row.fingerprint.size),
                 };
-                sizes.extend(size.map(|size| (node, size)));
+                sizes.extend(
+                    activity::kind_of(op)
+                        .zip(size)
+                        .map(|(kind, size)| (node, kind, size)),
+                );
             }
             Ok(sizes)
         })?;
-        let total: u64 = {
-            let mut counted = crate::lock(&self.progress.counted);
-            sizes
-                .into_iter()
-                .filter(|(node, _)| counted.bytes(*node))
-                .map(|(_, size)| size)
-                .sum()
-        };
-        self.progress
-            .bytes_total
-            .fetch_add(total, Ordering::Relaxed);
+        self.progress.sized(sizes.into_iter());
         Ok(())
     }
 
@@ -842,16 +834,13 @@ impl<'a> Executor<'a> {
         } else {
             self.disk.flush_ids(self.db)?;
         }
-        // Counted up front by `count_bytes`; a retried transfer's bytes count once.
+        // Counted up front by `count_bytes`, and put right here where a job's size is another
+        // by now; a retried transfer's bytes count once.
         let progress = Arc::clone(&self.progress);
-        let new_bytes: u64 = {
-            let mut counted = crate::lock(&progress.counted);
+        progress.sized(
             jobs.iter()
-                .filter(|j| counted.bytes(j.node()))
-                .map(Job::size)
-                .sum()
-        };
-        progress.bytes_total.fetch_add(new_bytes, Ordering::Relaxed);
+                .filter_map(|j| Some((j.node(), j.shows()?, j.size()))),
+        );
         // Commit transfers as soon as they finish (with the others that finished meanwhile):
         // small files don't wait for a large one, and a crash loses only transfers still in
         // flight.
