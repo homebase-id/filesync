@@ -253,17 +253,17 @@ impl Synced {
     /// off after its rounds (a first upload takes many syncs) or left with what failed, and
     /// its line read as one that finished, as if Drive had given up (filesync #590). What is
     /// left is tried again as [`Schedule::synced`] says: soon after a sync that did
-    /// something, after a growing wait otherwise.
+    /// something, unless what is left has a wait of its own (a write on its way to another
+    /// identity's drive); after a growing wait otherwise.
     pub(crate) fn word(self) -> &'static str {
         match self {
             Synced::Done => "",
             Synced::Stopped => ", stopped before its end",
             Synced::Unfinished {
-                progressed: true, ..
+                progressed: true,
+                not_before: None,
             } => ", more to do: it goes on",
-            Synced::Unfinished {
-                progressed: false, ..
-            } => ", work left: tried again later",
+            Synced::Unfinished { .. } => ", work left: tried again later",
         }
     }
 }
@@ -519,14 +519,20 @@ mod tests {
     /// schedule takes it.
     #[test]
     fn a_sync_cut_off_says_so() {
-        let ended = |stopped, unfinished, ops_done| {
-            Synced::of(&SyncReport {
-                stopped,
-                unfinished,
-                ops_done,
-                ..SyncReport::default()
-            })
+        let report = |stopped, unfinished, ops_done| SyncReport {
+            stopped,
+            unfinished,
+            ops_done,
+            ..SyncReport::default()
         };
+        let ended =
+            |stopped, unfinished, ops_done| Synced::of(&report(stopped, unfinished, ops_done));
+        // What is left waits for something: not "it goes on".
+        let waits = Synced::of(&SyncReport {
+            not_before: Some(Duration::from_secs(60)),
+            ..report(false, true, 5)
+        });
+        assert_eq!(waits.word(), ", work left: tried again later");
         assert_eq!(ended(false, false, 5), Synced::Done);
         assert_eq!(ended(false, false, 5).word(), "");
         assert_eq!(ended(false, true, 5).word(), ", more to do: it goes on");

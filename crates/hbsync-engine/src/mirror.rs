@@ -19,8 +19,9 @@ pub enum Applied {
     /// One that left it: deleted, or removed to Recently deleted.
     Left,
     /// A version the store has already ([`apply_known`]): no change of the node. This
-    /// device's own writes come back so, each once (the feed has them; only the notification
-    /// socket leaves them out).
+    /// device's own writes come back so: the feed returns them, where the notification
+    /// socket leaves them out (`excludeOwnWrites`; **[verified]** in the log of a first
+    /// upload with no other device writing, filesync #590).
     Known,
     /// Not a node this client takes (a fixed id out of place, [`misplaced`]; a change of kind),
     /// with why: recorded as a row it can't read ([`AccountTx::put_unreadable`]).

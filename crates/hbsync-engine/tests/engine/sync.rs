@@ -389,11 +389,13 @@ fn own_writes_coming_back_are_no_remote_changes() -> R {
         "{:?}",
         news.feed
     );
-    // And this device's own delete, coming back, isn't.
+    // And this device's own removal, coming back, isn't.
     fs::remove_file(a.root.join("d/f1.txt"))?;
     a.engine.scan_local()?;
-    a.engine.sync("2026-12-19", true)?;
+    let removed = a.engine.sync("2026-12-19", true)?;
+    assert_eq!(removed.ops_done, 1, "{removed:?}");
     let again = a.engine.sync("2026-12-19", true)?;
+    assert!(again.feed.pages > 0, "{:?}", again.feed);
     assert_eq!((again.feed.live, again.feed.deleted), (0, 0));
     Ok(())
 }

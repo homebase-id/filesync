@@ -1763,6 +1763,14 @@ impl Runner {
                 let _ = write!(line, ", can't be read {}", r.unread.len());
             }
             line.push_str(Synced::of(r).word());
+            // What stays pending after a sync that ended by itself, where the report says
+            // why: read without it, "pending 39000" looked like giving up too.
+            if r.full {
+                line.push_str(", the drive is out of storage");
+            }
+            if !r.held.is_empty() {
+                let _ = write!(line, ", deletes held {}", r.held.len());
+            }
         }
         if let (Some(before), Some(after)) = (io_before, hbsync_platform::io::counted()) {
             let _ = write!(

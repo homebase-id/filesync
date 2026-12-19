@@ -30,9 +30,10 @@ day, while work stays unfinished): the folder, how long it took, what asked for 
 or on the drive, a walk of the folder, asked, a wake-up, unfinished work, a file to read
 again, …), a start-up's
 catch-up (the folders the journal named, or a full walk and why), what it did (the drive's
-changes that are new to this computer, its own writes coming back left out; how many files
+changes that are new to this computer: its own writes coming back are left out, but for its
+deletes for good, which a tombstone doesn't tell from another's; how many files
 it couldn't read, if any; where work is left, that it goes on, is tried again later, or was
-stopped; a failure is told on the next line, with its wait), and what the process read and wrote during it and in all (the
+stopped; a full drive; deletes held; a failure is told on the next line, with its wait), and what the process read and wrote during it and in all (the
 gap between two lines is what happened between syncs). Those are the OS's counters for the whole
 process (`hbsync_platform::io`), so a folder's line counts what other folders did meanwhile: on
 Linux every read and write call (files, sockets, cache hits), on Windows read and write
