@@ -733,12 +733,16 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// How far apart a quiet folder's journal is asked whether the stored position is getting old
 /// ([`ChangeJournal::aging`]), at the least: at a poll, which whoever runs the folder makes
 /// when something happens and now and then besides (the daemon's loop, 10 min at most), so no
-/// wake-up is added for it. One question of the OS an hour, only of a journal whose positions
-/// get old; on a yes the journal is read from the stored position to now (up to half of what
-/// it holds: the whole volume's records) and that position stored, one small commit. A volume
-/// written so much that its journal turns over in less (a build: minutes, measured for
-/// filesync #604) passes the position by all the same, and the start-up after it walks.
-const AGING_ASKED: Duration = Duration::from_secs(3600);
+/// wake-up is added for it. What it costs, only for a journal whose positions get old: one
+/// read of the stored position and one question of the OS each time; and on a yes, a read of
+/// the journal from that position to now (more than half of what it holds, the whole
+/// volume's records; by the sizes, 16 MB and more of a default 32 MB journal, not timed on a
+/// PC yet), a lookup for each folder it names, and one small commit. Each folder on the
+/// volume reads the same records for itself. Asked every quarter of an hour, a position is
+/// read on from before a journal that lasts an hour or more passes it by; a volume written
+/// so much that its journal turns over in less (a build: minutes, measured for filesync
+/// #604) passes it by all the same, and the start-up after it walks.
+const AGING_ASKED: Duration = Duration::from_secs(15 * 60);
 
 impl LocalObserver {
     /// Starts watching. Call [`LocalObserver::catch_up`] next.
@@ -822,7 +826,8 @@ impl LocalObserver {
 
     /// Waits up to `timeout` for live changes and records them. `None` if nothing happened
     /// (or there is no watcher; then [`LocalObserver::catch_up`] should run periodically).
-    /// With a zero `timeout` it only takes what is queued, and costs nothing when nothing is.
+    /// With a zero `timeout` it only takes what is queued, and costs nothing when nothing is
+    /// (but for asking a journal whose positions get old, now and then: [`AGING_ASKED`]).
     /// It doesn't wait either where folders are due for another look.
     pub fn poll(
         &mut self,
@@ -888,21 +893,29 @@ impl LocalObserver {
             && let Some(journal) = self.journal.as_mut().filter(|j| j.ages())
         {
             let stored = db.read(|s| s.get_kv(keys::JOURNAL_CURSOR))?;
-            self.aging_due = now + AGING_ASKED;
-            // (None stored, or one the journal has passed by already: the next start-up
-            // walks, and stores one.)
-            if let Some(cursor) = stored.filter(|cursor| journal.aging(cursor))
-                && let Ok((report, _)) =
+            // (None stored, or one the journal can't be read from: the next start-up walks,
+            // and stores one.)
+            let replayed = match stored.filter(|cursor| journal.aging(cursor)) {
+                Some(cursor) => {
                     crate::journal::replay(db, &self.root, journal.as_mut(), &cursor, &self.opts)?
-            {
+                        .ok()
+                }
+                None => None,
+            };
+            // (A replay the state DB failed is tried again at the next poll.)
+            self.aging_due = now + AGING_ASKED;
+            if let Some(replayed) = replayed {
+                // Before anything else can fail: the rescan's rows are written.
+                self.note_young(&replayed.report, &[]);
+                self.note_new_folders(&replayed.report);
+                replayed.store(db)?;
                 // Read up to there, and recorded: what a batch left unsaved is covered.
                 (self.unsaved, self.settling) = (false, None);
-                self.note_young(&report, &[]);
-                self.note_new_folders(&report);
-                if report.added + report.removed + report.modified + report.moved > 0 {
+                let found = replayed.report;
+                if found.added + found.removed + found.modified + found.moved > 0 {
                     // The queue wasn't looked at: poll again at once.
                     self.more = true;
-                    return Ok(Some(report));
+                    return Ok(Some(found));
                 }
             }
         }
@@ -2310,12 +2323,20 @@ mod tests {
         )?;
         old.store(true, Ordering::SeqCst);
         observer.aging_due = Instant::now();
+        // (With a batch's position waiting to settle: the replay covers it.)
+        observer.unsaved = true;
+        observer.settling = Some(("a batch's".into(), Instant::now(), (1, 0)));
         let report = observer
             .poll(&mut db, Duration::ZERO, quiet)?
             .ok_or("nothing found")?;
         assert_eq!(report.added, 1, "{report:?}");
         assert_eq!(stored(&mut db)?.as_deref(), Some("read up to"));
-        assert!(!observer.unsaved);
+        assert!(!observer.unsaved && observer.settling.is_none());
+        // Polled again at once (the queue wasn't looked at), which stores nothing older.
+        assert!(observer.deadline().is_some_and(|at| at <= Instant::now()));
+        assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
+        assert_eq!(stored(&mut db)?.as_deref(), Some("read up to"));
+        assert_eq!(observer.deadline(), None);
 
         // One the journal can't read from (passed by already) is left as it is, as is none:
         // the next start-up walks.

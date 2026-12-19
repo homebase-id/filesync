@@ -55,10 +55,13 @@ pub fn catch_up<J: ChangeJournal + ?Sized>(
     let reason = match stored {
         None => "no stored journal position".to_owned(),
         Some(cursor) => match replay(db, root, journal, &cursor, opts)? {
-            Ok((report, dirs)) => {
+            Ok(replayed) => {
+                replayed.store(db)?;
                 return Ok(CatchUp {
-                    tier: Tier::Journal { dirs },
-                    report,
+                    tier: Tier::Journal {
+                        dirs: replayed.dirs,
+                    },
+                    report: replayed.report,
                 });
             }
             Err(why) => why,
@@ -77,23 +80,40 @@ pub fn catch_up<J: ChangeJournal + ?Sized>(
     })
 }
 
-/// Replays the journal from the stored position `cursor`: the folders it names are rescanned
-/// (how many), then the position it read up to is stored, in that order, so the stored
-/// position never passes a change that isn't recorded. Where the journal can't vouch for
-/// what came since `cursor` (why), nothing is rescanned or stored.
+/// A journal replayed from a stored position ([`replay`]): what the rescan of the folders it
+/// named found (and how many they were), and the position it read up to, to store.
+pub(crate) struct Replayed {
+    pub report: ScanReport,
+    pub dirs: usize,
+    cursor: String,
+}
+
+impl Replayed {
+    /// Stores the position read up to: after the rescan, which is recorded, so the stored
+    /// position never passes a change that isn't.
+    pub(crate) fn store(&self, db: &mut StateDb) -> Result<(), StateError> {
+        db.write(|s| s.folder().set_kv(keys::JOURNAL_CURSOR, &self.cursor))
+    }
+}
+
+/// Replays the journal from the stored position `cursor`: the folders it names are rescanned,
+/// and the position it read up to is the caller's to store ([`Replayed::store`]). Where the
+/// journal can't vouch for what came since `cursor` (why), nothing is rescanned.
 pub(crate) fn replay<J: ChangeJournal + ?Sized>(
     db: &mut StateDb,
     root: &Path,
     journal: &mut J,
     cursor: &str,
     opts: &ScanOptions,
-) -> Result<Result<(ScanReport, usize), String>, StateError> {
+) -> Result<Result<Replayed, String>, StateError> {
     Ok(match journal.since(cursor) {
         Ok(delta) if !delta.rescan_all => {
             let dirs = resolve_touched(db, root, &delta.touched)?;
-            let report = rescan_dirs(db, root, &dirs, opts)?;
-            db.write(|s| s.folder().set_kv(keys::JOURNAL_CURSOR, &delta.cursor))?;
-            Ok((report, dirs.len()))
+            Ok(Replayed {
+                report: rescan_dirs(db, root, &dirs, opts)?,
+                dirs: dirs.len(),
+                cursor: delta.cursor,
+            })
         }
         Ok(_) => Err("journal asked for a full rescan".to_owned()),
         Err(e) => Err(e.to_string()),
