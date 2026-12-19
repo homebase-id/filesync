@@ -18,6 +18,11 @@ pub enum Applied {
     Live,
     /// One that left it: deleted, or removed to Recently deleted.
     Left,
+    /// A version the store has already ([`apply_known`]): no change of the node. This
+    /// device's own writes come back so: the feed returns them, where the notification
+    /// socket leaves them out (`excludeOwnWrites`; **[verified]** in the log of a first
+    /// upload with no other device writing, filesync #590).
+    Known,
     /// Not a node this client takes (a fixed id out of place, [`misplaced`]; a change of kind),
     /// with why: recorded as a row it can't read ([`AccountTx::put_unreadable`]).
     Refused(String),
@@ -48,11 +53,14 @@ pub fn apply(s: AccountTx<'_>, header: &RemoteHeader) -> Result<Applied, StateEr
         && known.removed == header.removed
     {
         // The version kept, and what may be done with the node changed (its sharer turned
-        // its share from reading to editing, or back): kept, and the node planned again.
-        if !header.removed && known.writable != header.writable {
+        // its share from reading to editing, or back): kept, and the node planned again. A
+        // change of theirs, though no new version.
+        let turned = !header.removed && known.writable != header.writable;
+        if turned {
             s.set_writable(row.file_id, header.writable)?;
         }
-        return apply_known(s, &ChangeRef::of(header), header.token.as_ref());
+        let applied = apply_known(s, &ChangeRef::of(header), header.token.as_ref())?;
+        return Ok(if turned { Applied::Live } else { applied });
     }
     // A node is one folder or one file for its life (node schema, Identity and tombstones).
     // Taken as a delete and a create, a change of kind would delete this device's copy on
@@ -132,12 +140,10 @@ pub(crate) fn apply_known(
         if let Some(at) = r.removed_at() {
             s.confirm_removed(r.at(), at)?;
         }
-        return Ok(Applied::Left);
-    }
-    if let (Some(changed_at), Some(parent)) = (r.changed_at, r.parent) {
+    } else if let (Some(changed_at), Some(parent)) = (r.changed_at, r.parent) {
         s.refresh_time(r.file_id, parent, changed_at)?;
     }
-    Ok(Applied::Live)
+    Ok(Applied::Known)
 }
 
 /// The mirror row of a live header (removed or not); `None` for tombstones and for files
@@ -291,15 +297,22 @@ mod tests {
         };
         db.write(|s| apply(s.account(), &header))?;
         header.changed_at = Some(200);
-        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Live);
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Known);
         let live = db.read(|s| s.get_mirror(node))?.expect("live");
         assert_eq!(live.changed_at, Some(100), "nothing it decides");
+        // Its sharer turns the share to editing: the version is kept, and it is a change
+        // of theirs all the same (counted so; this device's own writes coming back aren't).
+        header.writable = true;
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Live);
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Known);
+        header.writable = false;
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Live);
         // Removed, a new version, and that one read again with the server's time.
         header.version = VersionTag(Uuid::new_v4());
         (header.removed, header.changed_at) = (true, Some(300));
         assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Left);
         header.changed_at = Some(400);
-        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Left);
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Known);
         let removed = db.read(|s| s.removed_by_node(node))?.expect("removed");
         assert_eq!(removed.removed_at, Some(400));
         Ok(())
