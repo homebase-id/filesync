@@ -486,6 +486,9 @@ impl Handle {
         let progress = self.progress.get();
         if matches!(status.state, State::Starting | State::Syncing) && progress.files_total > 0 {
             status.progress = Some(progress);
+            // Start-up's first sync, once it has files to move, is a sync like any other: on a
+            // new install it takes hours, which isn't "starting" (filesync #588).
+            status.state = State::Syncing;
         }
         // As the engine counts it, while a sync runs too: the list is written as it goes.
         status.synced_added = self.progress.listed.load(Ordering::Relaxed);
@@ -1369,8 +1372,11 @@ impl Runner {
             let why = schedule.why(began);
             // A start-up's catch-up, which can walk the whole folder.
             let mut catch_up = None;
-            // Before showing it syncs: the last sync's numbers aren't this one's.
-            self.progress.reset();
+            // Before showing it syncs: the last sync's numbers aren't this one's, unless it
+            // goes on where that one stopped.
+            if !p.engine.goes_on() {
+                self.progress.reset();
+            }
             self.set(|s| {
                 s.state = if started {
                     State::Syncing

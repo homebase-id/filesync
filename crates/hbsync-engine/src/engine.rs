@@ -272,6 +272,9 @@ pub struct Engine {
     held: HeldDeletes,
     /// How far the current sync is.
     progress: Arc<Counters>,
+    /// The last sync was cut short (its round limit, a stop, a failure) with work left: the
+    /// next one goes on where it stopped, and with its counts ([`Engine::goes_on`]).
+    goes_on: bool,
     /// Nodes whose placement records the current sync pass rescanned for: each once (a file
     /// that can't be hashed yet isn't read again every round).
     rescanned: std::collections::HashSet<NodeId>,
@@ -387,6 +390,7 @@ impl Engine {
             stop: Arc::default(),
             held: HeldDeletes::new(),
             progress: Arc::default(),
+            goes_on: false,
             rescanned: Default::default(),
             left: Default::default(),
             refusals: FolderRefusals::default(),
@@ -458,9 +462,20 @@ impl Engine {
         self.db.write(|s| new_scope(s, &self.cfg.folder.scope))
     }
 
-    /// How far the current sync is (started over at each sync), to show while it runs.
+    /// How far the current sync is, to show while it runs: started over at each sync, unless
+    /// it goes on where the last one stopped ([`Engine::goes_on`]).
     pub fn progress(&self) -> Arc<Counters> {
         Arc::clone(&self.progress)
+    }
+
+    /// Whether the next sync goes on where the last one stopped: that one was cut short with
+    /// work left, by its round limit (as a first upload larger than a sync's rounds take
+    /// is), by a stop (a pause), or by failing (the drive out of reach). It keeps the last
+    /// one's counts then, so what is shown doesn't start over with what is left (filesync
+    /// #588). Not after a sync that ended by itself, with work left or not: what is tried
+    /// again then is counted anew.
+    pub fn goes_on(&self) -> bool {
+        self.goes_on
     }
 
     /// Counts into `progress` from now on (shared with whoever shows it).
@@ -946,7 +961,9 @@ impl Engine {
 
     fn sync_pass(&mut self, date: &str, pulled: Pull) -> Result<SyncReport, EngineError> {
         let mut report = SyncReport::default();
-        self.progress.reset();
+        if !self.goes_on {
+            self.progress.reset();
+        }
         self.rescanned.clear();
         self.waited.new_pass();
         self.unreported = None;
@@ -969,6 +986,10 @@ impl Engine {
             // What it did before is told all the same (its conflicts: their copies are made):
             // [`Engine::take_unreported`]. Kept only when there is something to tell.
             Err(e) => {
+                // Broken off (the drive out of reach, say), not ended by itself: the sync
+                // that tries again goes on with the counts, if this one counted anything or
+                // itself went on (it may have failed before it planned anything).
+                self.goes_on |= self.progress.get().files_total > 0;
                 // Refused: the account asks nothing more until the user acts ([`Drive::deny`]).
                 self.drive.latch(e.refusal(), &e);
                 self.drive.hold(e.retry_after());
@@ -1032,7 +1053,7 @@ impl Engine {
         self.held.start(&mut self.db)?;
         // Once more if a plan reached the held deletes out of the dirty set: then they are
         // dirty again (and none out, so it ends).
-        let (swept, after) = loop {
+        let (swept, cut, after) = loop {
             if let Some(after) = self.sweep(date, report)? {
                 break after;
             }
@@ -1069,6 +1090,19 @@ impl Engine {
             // Ids of nodes gone everywhere.
             self.db.write(|s| s.account().collect_nodes())?;
         }
+        // (After the last step that can fail: a sync that fails is decided where it does.)
+        // Cut short with work left: the next sync goes on from there, with these counts. By
+        // a stop (a pause; where the sweep's end came first too), if what it counted isn't
+        // all done or pages were still to come; by its round limit, whatever it did: its
+        // pages may hold only what waits (files sent, to settle once the drive tells them
+        // back) with the rest behind them, or what an earlier sync counted and left undone.
+        self.goes_on = match report.stopped {
+            true => self.progress.any_left() || (cut && !swept),
+            false => cut && (report.unfinished || self.progress.any_left()),
+        };
+        if !self.goes_on {
+            self.progress.forget();
+        }
         // Its writes changed other folders' parts of the drive (a move across them): their
         // engines look.
         let folder = self.db.folder();
@@ -1079,7 +1113,8 @@ impl Engine {
     }
 
     /// Plans and executes the dirty set, round after round, into `report`. Returns whether a
-    /// sweep ended and where the last one stopped; `None` when a plan reached the held deletes
+    /// sweep ended, whether it was cut short (by the round limit or a stop, not ending by
+    /// itself) and where the last sweep stopped; `None` when a plan reached the held deletes
     /// out of the dirty set: then they are dirty again, and all is to be planned again. A sync
     /// that ends with nothing dirty but held deletes takes those out of the dirty set
     /// ([`crate::held`]).
@@ -1087,7 +1122,7 @@ impl Engine {
         &mut self,
         date: &str,
         report: &mut SyncReport,
-    ) -> Result<Option<(bool, Option<DirtyCursor>)>, EngineError> {
+    ) -> Result<Option<(bool, bool, Option<DirtyCursor>)>, EngineError> {
         let (guarding, mut counts, computer) =
             self.held
                 .begin_sweep(&mut self.db, self.cfg.guard, &self.cfg.folder.scope)?;
@@ -1116,6 +1151,8 @@ impl Engine {
         // sync's): only such a one settles what is held.
         let mut whole = after.is_none();
         let mut swept = false;
+        // Whether it ends cut short (the round limit, a stop), not by itself.
+        let mut cut = false;
         self.own_pages.new_sweep();
         // The nodes pages of their own planned this sweep, by row id (8 bytes a node), sorted.
         let mut planned_own: Vec<i64> = Vec::new();
@@ -1150,6 +1187,7 @@ impl Engine {
             }
             if !go {
                 report.stopped |= stop;
+                cut = true;
                 break;
             }
             // What a page waits for (a folder it waits for with its dirty subtree; a clash
@@ -1233,7 +1271,7 @@ impl Engine {
         {
             self.hold_out(page, &opts)?;
         }
-        Ok(Some((swept, after)))
+        Ok(Some((swept, cut, after)))
     }
 
     /// The next page of its own ([`crate::pages::OwnPages::next`]): one planned whole, more

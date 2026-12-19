@@ -470,6 +470,245 @@ fn progress_knows_the_whole_plan_up_front() -> R {
     Ok(())
 }
 
+/// A file a round leaves undone is planned again by a later round of the same sync: it and
+/// its bytes are in the totals once (#588: "71 GB of 334 GB" for a folder of 152 GB).
+#[test]
+fn a_file_planned_again_counts_once() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("a.txt", "0123456789")?;
+    a.write("b.txt", "0123456789")?;
+    a.write("stuck.txt", "0123456789")?;
+    a.remote.faults().fail_writes_named = Some("stuck.txt".into());
+    a.engine.scan_local()?;
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert!(report.rounds > 1, "stuck.txt was planned again: {report:?}");
+    assert_eq!((report.ops_done, report.pending), (2, 1), "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (2, 3));
+    assert_eq!(progress.bytes_total, 30, "{progress:?}");
+
+    // The next sync isn't that one going on (it ended by itself): counted anew, and done.
+    assert!(!a.engine.goes_on());
+    a.remote.faults().fail_writes_named = None;
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert_eq!((report.ops_done, report.pending), (1, 0), "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (1, 1));
+    assert_eq!((progress.bytes_done, progress.bytes_total), (10, 10));
+    Ok(())
+}
+
+/// A sync stopped part way (a pause) is followed by one that goes on with its counts: all
+/// five files, not only those that were left (#588).
+#[test]
+fn a_stopped_sync_is_gone_on_with_its_counts() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    for i in 0..5 {
+        a.write(&format!("f{i}.txt"), "0123456789")?;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let remote = AfterCreates::stopping(a.remote.clone(), 2, &stop);
+    a.restart_with(Box::new(remote), |cfg| cfg.exec.transfer.workers = 1)?;
+    a.engine.set_stop(Arc::clone(&stop));
+    a.engine.scan_local()?;
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert!(report.stopped && report.pending > 0, "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!(progress.files_total, 5, "{progress:?}");
+    let done = progress.files_done;
+    assert!((2..5).contains(&done), "stopped part way: {progress:?}");
+    assert!(a.engine.goes_on());
+
+    stop.store(false, Ordering::SeqCst);
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert_eq!(report.ops_done as u64, 5 - done, "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (5, 5));
+    assert_eq!((progress.bytes_done, progress.bytes_total), (50, 50));
+    Ok(())
+}
+
+/// A pause the sync notices on its sweep's last page, before that page did anything, is
+/// gone on with too (#588): the sweep ends there with nothing done, which doesn't hide the
+/// stop.
+#[test]
+fn a_sync_stopped_before_its_last_page_began_is_gone_on_with() -> R {
+    use hbsync_engine::testkit::AfterPlan;
+    let server = server();
+    // Stopped once the second page (the sweep's last) is planned: counted, nothing of it done.
+    let stop = Arc::new(AtomicBool::new(false));
+    let hook = {
+        let (stop, plans) = (Arc::clone(&stop), AtomicUsize::new(0));
+        AfterPlan(Arc::new(move || {
+            if plans.fetch_add(1, Ordering::SeqCst) == 1 {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }))
+    };
+    // A page of two a sync: the first sync sends two files and is cut by its round limit.
+    let mut a = Client::with_config(&server, "a", move |cfg| {
+        cfg.batch = 2;
+        cfg.max_rounds = 1;
+        cfg.after_plan = Some(hook.clone());
+    })?;
+    for i in 0..3 {
+        a.write(&format!("f{i}.txt"), "0123456789")?;
+    }
+    a.engine.set_stop(Arc::clone(&stop));
+    a.engine.scan_local()?;
+    a.engine.sync_once("2026-12-18")?;
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert!(report.stopped && report.ops_done == 0, "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (2, 3));
+    assert!(a.engine.goes_on());
+
+    // Resumed: the third file goes up, after a sync whose page holds the first two (sent,
+    // nothing to do for them yet), and all three are in the counts.
+    stop.store(false, Ordering::SeqCst);
+    for _ in 0..10 {
+        if a.engine.sync_once("2026-12-18")?.ops_done > 0 {
+            break;
+        }
+    }
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (3, 3));
+    Ok(())
+}
+
+/// A sync that fails part way (the drive out of reach, the login refused) is tried again by
+/// one that goes on with its counts (#588).
+#[test]
+fn a_failed_sync_is_gone_on_with_its_counts() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    for i in 0..3 {
+        a.write(&format!("f{i}.txt"), "0123456789")?;
+    }
+    let refusing = a.remote.clone();
+    let remote = AfterCreates::new(a.remote.clone(), move |made| {
+        if made == 1 {
+            refusing.faults().denied = true;
+        }
+    });
+    a.restart_with(Box::new(remote), |cfg| cfg.exec.transfer.workers = 1)?;
+    a.engine.scan_local()?;
+    let err = a
+        .engine
+        .sync_once("2026-12-18")
+        .err()
+        .ok_or("it went through")?;
+    assert_eq!(err.class(), hbsync_remote::ErrorClass::Denied, "{err}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (1, 3));
+    assert!(a.engine.goes_on());
+
+    a.remote.faults().denied = false;
+    a.engine.sync_once("2026-12-18")?;
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (3, 3));
+    assert_eq!((progress.bytes_done, progress.bytes_total), (30, 30));
+    assert!(!a.engine.goes_on());
+    Ok(())
+}
+
+/// A sync that goes on and fails before it plans anything (the drive out of reach as it
+/// starts) leaves the counts to the one after it (#588).
+#[test]
+fn a_sync_that_goes_on_and_fails_at_once_keeps_the_counts() -> R {
+    let server = server();
+    let mut a = Client::with_config(&server, "a", |cfg| {
+        cfg.batch = 2;
+        cfg.max_rounds = 1;
+    })?;
+    for i in 0..4 {
+        a.write(&format!("f{i}.txt"), "0123456789")?;
+    }
+    a.engine.scan_local()?;
+    a.engine.sync_once("2026-12-18")?;
+    assert!(a.engine.goes_on());
+    a.remote.faults().denied = true;
+    assert!(a.engine.sync_once("2026-12-18").is_err());
+    assert!(a.engine.goes_on(), "all it counted is done, and it goes on");
+    a.remote.faults().denied = false;
+    a.engine.sync_once("2026-12-18")?;
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (4, 4));
+    Ok(())
+}
+
+/// An upload has no resume: what a try that broke off sent comes off the bytes done, which
+/// its next try sends again, so they never run ahead of the total (#588).
+#[test]
+fn a_broken_uploads_bytes_come_off_the_count() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("big.bin", vec![7u8; 300_000])?;
+    a.remote.faults().cut_upload_after = Some(100_000);
+    a.engine.scan_local()?;
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert_eq!((report.ops_done, report.pending), (0, 1), "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.bytes_done, progress.bytes_total), (0, 300_000));
+    let report = a.engine.sync_once("2026-12-18")?;
+    assert_eq!((report.ops_done, report.pending), (1, 0), "{report:?}");
+    let progress = a.engine.progress().get();
+    assert_eq!(
+        (progress.bytes_done, progress.bytes_total),
+        (300_000, 300_000)
+    );
+    Ok(())
+}
+
+/// A sync cut short by its round limit is followed by one that goes on where it stopped,
+/// with its counts: what is shown doesn't start over with what is left (#588). What is synced
+/// after one of them ended by itself counts anew.
+#[test]
+fn a_sync_that_goes_on_keeps_its_counts() -> R {
+    let server = server();
+    let mut a = Client::with_config(&server, "a", |cfg| {
+        cfg.batch = 2;
+        cfg.max_rounds = 1;
+    })?;
+    for i in 0..5 {
+        a.write(&format!("f{i}.txt"), "0123456789")?;
+    }
+    a.engine.scan_local()?;
+    // Two files a sync: its one round plans a page of two.
+    for (done, unfinished) in [(2, true), (4, true), (5, false)] {
+        let report = a.engine.sync_once("2026-12-18")?;
+        assert_eq!(report.unfinished, unfinished, "{report:?}");
+        assert_eq!(a.engine.goes_on(), unfinished);
+        let progress = a.engine.progress().get();
+        assert_eq!((progress.files_done, progress.files_total), (done, done));
+        assert_eq!(
+            (progress.bytes_done, progress.bytes_total),
+            (done * 10, done * 10)
+        );
+    }
+    // (What was uploaded is settled by later rounds, two nodes a sync here: till one ends by
+    // itself, they go on.)
+    for _ in 0..10 {
+        if !a.engine.sync_once("2026-12-18")?.unfinished {
+            break;
+        }
+    }
+    assert!(!a.engine.goes_on());
+    a.write("later.txt", "0123")?;
+    a.engine.scan_local()?;
+    for _ in 0..10 {
+        if a.engine.sync_once("2026-12-18")?.ops_done > 0 {
+            break;
+        }
+    }
+    let progress = a.engine.progress().get();
+    assert_eq!((progress.files_done, progress.files_total), (1, 1));
+    assert_eq!((progress.bytes_done, progress.bytes_total), (4, 4));
+    Ok(())
+}
+
 /// When the remote stops answering mid-plan, the run gives up after a few transient errors in
 /// a row (pausing between them) instead of trying every queued operation four times.
 #[test]

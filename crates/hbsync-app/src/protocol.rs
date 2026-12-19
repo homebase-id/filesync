@@ -416,7 +416,8 @@ pub enum Hints {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// Catching up with the folder and the drive.
+    /// Catching up with the folder and the drive, till start-up's first sync has files to
+    /// move (it is `Syncing` then, like any other).
     Starting,
     Syncing,
     /// Up to date, or waiting for the next change.

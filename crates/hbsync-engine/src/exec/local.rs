@@ -697,6 +697,9 @@ impl Executor<'_> {
                 .filter(|r| r.node != node)
                 .try_for_each(|r| s.mark_dirty(r.node))
         })?;
+        // (An upload counted for it goes on under the new id, counted there.)
+        self.progress
+            .dropped(node, hbsync_types::activity::SyncedKind::Uploaded);
         Ok(Outcome::Settled)
     }
 
