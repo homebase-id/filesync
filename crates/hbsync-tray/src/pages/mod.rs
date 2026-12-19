@@ -414,7 +414,10 @@ mod tests {
         for role in hbsync_types::Role::ALL {
             assert!(page.contains(role.name()), "{role:?}: {page}");
         }
-        assert!(page.contains("1 files, 5 bytes"), "Pictures counted: {page}");
+        assert!(
+            page.contains("1 files, 5 bytes"),
+            "Pictures counted: {page}"
+        );
         assert!(page.contains("Not recommended"), "Downloads");
         // Only roles it knows; nothing set up on this computer's real folders here.
         let page = request(&pages.url("folders/add"), "POST", "role=papers")?;

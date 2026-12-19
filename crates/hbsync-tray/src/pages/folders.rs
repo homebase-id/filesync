@@ -32,42 +32,29 @@ pub(super) enum OwnFolders {
 }
 
 impl OwnFolders {
-    /// [`setup::role_folder`].
-    fn role(&self, role: Role) -> hbsync_app::Result<PathBuf> {
-        match self {
-            OwnFolders::Os => setup::role_folder(role),
+    /// Where `own` is ([`setup::role_folder`], [`setup::desktop_folder`]).
+    fn folder(&self, own: Own) -> hbsync_app::Result<PathBuf> {
+        match (self, own) {
+            (OwnFolders::Os, Own::Role(role)) => setup::role_folder(role),
+            (OwnFolders::Os, Own::Desktop) => setup::desktop_folder(),
             #[cfg(test)]
-            OwnFolders::Under(dir) => Ok(dir.join(role.name())),
-        }
-    }
-
-    /// [`setup::desktop_folder`].
-    fn desktop(&self) -> hbsync_app::Result<PathBuf> {
-        match self {
-            OwnFolders::Os => setup::desktop_folder(),
-            #[cfg(test)]
-            OwnFolders::Under(dir) => Ok(dir.join("Desktop")),
+            (OwnFolders::Under(dir), own) => Ok(dir.join(own.name())),
         }
     }
 }
 
 /// Counting what folders hold, off the page's thread: a folder may not answer (macOS guards
-/// parts of Pictures, Music and Movies, and an `open` there can wait for good, filesync #613;
-/// a network folder that is gone), and the page isn't to wait on it. The folders whose count
+/// parts of Pictures, Music and Movies, and an `open` there can wait for good, filesync
+/// #613), and the page isn't to wait on its count. The folders whose count
 /// is still under way: one that doesn't come back is not started again at every page (its
 /// thread stays in that `open`).
 #[derive(Clone, Default)]
 pub(super) struct Counting(Arc<Mutex<HashSet<PathBuf>>>);
 
 impl Counting {
-    /// How much `path` holds, in words, counted until `until` at most; nothing where the
-    /// count isn't back by then, an earlier one of it is still under way, or the page's time
-    /// is up already.
-    fn size(&self, path: &Path, until: Instant) -> String {
-        self.size_by(path, until, size)
-    }
-
-    /// [`Counting::size`], counted by `count`.
+    /// How much `path` holds, in words, as `count` ([`size`]) counts it until `until` at
+    /// most; nothing where the count isn't back by then, an earlier one of it is still under
+    /// way, or the page's time is up already.
     fn size_by(
         &self,
         path: &Path,
@@ -131,7 +118,7 @@ impl Server {
                         Some(root.folder.clone()),
                         self.button("folders/remove", Own::Role(role), "", "Stop syncing", true),
                     ),
-                    None => match self.own.role(role) {
+                    None => match self.own.folder(Own::Role(role)) {
                         Err(e) => (None, small(&e.to_string())),
                         Ok(path) => {
                             let root = Root::role(identity, &path, role);
@@ -199,7 +186,7 @@ impl Server {
                 let stop = self.button("folders/remove", Own::Desktop, "", "Stop syncing", true);
                 (Some(root.folder.clone()), format!("{rename}{stop}"))
             }
-            None => match self.own.desktop() {
+            None => match self.own.folder(Own::Desktop) {
                 Err(e) => (None, small(&e.to_string())),
                 Ok(path) => {
                     let action = self.desktop_to_add(config, identity, &path, home);
@@ -287,7 +274,7 @@ impl Server {
             }
             (Own::Desktop, true) => self.add_desktop(config, identity, form),
             (Own::Role(role), true) => {
-                let folder = self.own.role(role)?;
+                let folder = self.own.folder(Own::Role(role))?;
                 // Read here, now: macOS asks for access to a protected folder (Documents,
                 // Downloads) while the user is at this page, not later out of the blue.
                 std::fs::read_dir(&folder)?;
@@ -309,7 +296,7 @@ impl Server {
         identity: &Identity,
         form: &HashMap<String, String>,
     ) -> hbsync_app::Result<String> {
-        let folder = self.own.desktop()?;
+        let folder = self.own.folder(Own::Desktop)?;
         // Read here, now: macOS asks for access to the Desktop while the user is at this page.
         std::fs::read_dir(&folder)?;
         let join = form.get("join").filter(|j| *j != "new");
@@ -442,7 +429,7 @@ impl Server {
         let size = if !synced && asks_first(own) {
             String::new()
         } else {
-            self.counting.size(path, until)
+            self.counting.size_by(path, until, size)
         };
         format!(
             "<code>{}</code> {size}",
@@ -503,10 +490,9 @@ fn size(path: &Path, until: Instant) -> String {
 mod tests {
     use super::*;
 
-    /// A folder whose count doesn't come back (macOS guards parts of Pictures, Music and
-    /// Movies: an `open` there can wait for good, #613) doesn't hold the page: nothing is
-    /// said of its size once the page's time is up, it isn't counted again while that count
-    /// is under way, and other folders are counted as before.
+    /// A folder whose count doesn't come back doesn't hold the page (#613): nothing is said
+    /// of its size once the page's time is up, it isn't counted again while that count is
+    /// under way, and other folders are counted as before.
     #[test]
     fn a_count_that_never_ends_holds_no_page() {
         let counting = Counting::default();
