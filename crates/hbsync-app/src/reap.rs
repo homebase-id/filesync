@@ -102,7 +102,10 @@ mod tests {
         std::mem::forget(child);
         until("the child ends", || state(pid) == Some('Z'));
         let raw = libc::pid_t::try_from(pid).map_err(std::io::Error::other)?;
-        assert!(children().contains(&raw), "listed among the children");
+        // Read again where it isn't there: one read left it out once, on CI (filesync #615;
+        // proc(5): the list is only reliable while the children are stopped). A zombie
+        // stays ours until it is waited for, so it is in a later read.
+        until("listed among the children", || children().contains(&raw));
         // Only this one: the other tests' children are theirs to wait for.
         adopt(vec![raw]);
         until("the zombie goes", || state(pid) != Some('Z'));
