@@ -1595,6 +1595,67 @@ fn regression_what_is_in_a_node_that_waits_for_another_page_is_planned_with_it()
     sim.check().unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// A folder in Recently deleted that a live folder in it brings back comes back where the
+/// client has it, and keeps the folder it is in there (filesync #626, the property's case as
+/// proptest shrank it). c0 makes `b/a/c.txt` and `b/a/c.txt/a`; a newer client moves `c.txt`
+/// into the folder no client reads, a delete of it stops before what is in it (`c.txt` in
+/// Recently deleted, `c.txt/a` live), `b/a` goes to Recently deleted, and `b` is moved into
+/// the folder no client reads. c0 keeps all four as they are, waiting under `b`: `c.txt`
+/// comes back in `b/a`, where c0 has it, not where the drive had it last, so `b/a` stays for
+/// it. The oracle went by the drive's last place and wanted `b/a` gone on c0.
+#[test]
+fn what_waits_in_a_folder_brought_back_keeps_the_folder_it_is_in_here() {
+    use super::act;
+    use Action::*;
+    let (plan, step) = (Event::Plan { client: 0 }, Event::Step { client: 0 });
+    let events = [
+        act(0, Restore { node: 0 }),
+        act(0, CreateFile { parent: 8, name: 2 }),
+        act(1, Delete { node: 4 }),
+        act(0, CreateFolder { parent: 1, name: 3 }),
+        act(0, Delete { node: 2 }),
+        act(0, Restore { node: 0 }),
+        plan,
+        act(0, Delete { node: 12 }),
+        step,
+        act(
+            0,
+            CreateFolder {
+                parent: 14,
+                name: 0,
+            },
+        ),
+        act(1, Delete { node: 0 }),
+        act(0, IntoNewer { pick: 0, folder: 0 }),
+        act(0, DeleteStopped { pick: 0, done: 7 }),
+        plan,
+        act(0, Restore { node: 11 }),
+        act(0, IntoNewer { pick: 1, folder: 0 }),
+        step,
+        act(0, DeleteStopped { pick: 4, done: 0 }),
+        step,
+        act(0, Tag { node: 0, tag: 0 }),
+        act(0, DeleteStopped { pick: 1, done: 0 }),
+        step,
+    ];
+    let mut sim = with_a_tree_and_a_newer_folder(Sim::new(3));
+    sim.run(&events);
+    assert!(sim.quiesce(30), "no convergence");
+    if let Err(e) = sim.check() {
+        panic!("{e}");
+    }
+    assert_eq!(
+        sim.local_paths(0),
+        ["A", "b", "b/a", "b/a/c.txt", "b/a/c.txt/a"],
+        "c0 keeps what waits, and the folders it is in here"
+    );
+    assert_eq!(
+        sim.server_paths(),
+        ["A"],
+        "nothing of it is written meanwhile"
+    );
+}
+
 /// A file synced on both clients that waits for a folder no client reads (a newer client moved
 /// it there) still holds its name on each, till the wait ends. c1 deletes its copy and makes
 /// another `c.txt`, which goes up under that name: on c0 it is left out (the old file is on

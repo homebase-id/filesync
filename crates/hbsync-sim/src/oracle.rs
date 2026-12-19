@@ -448,6 +448,17 @@ impl Sim {
         for n in &taken {
             server.remove(*n);
         }
+        // The folders in Recently deleted that something the plan reads on the drive is in,
+        // through such folders: those a live child keeps (§6.3).
+        let mut brought_back: BTreeSet<NodeId> = BTreeSet::new();
+        for (_, live) in server.iter() {
+            let mut at = live.parent;
+            while let Some(gone) = self.server.removed.get(&at)
+                && brought_back.insert(at)
+            {
+                at = gone.state.parent;
+            }
+        }
         let mut kept_here: BTreeSet<u64> = BTreeSet::new();
         // Items the drive refuses as they are (with the name it refuses), with what is in them.
         let mut refused_here: BTreeSet<NodeId> = BTreeSet::new();
@@ -591,13 +602,17 @@ impl Sim {
                     !b.same_place(here) && server.get(n).is_none_or(|d| d.same_place(b))
                 })
             };
-            // Whether `n`, set aside, is a folder in Recently deleted that waits there for what
-            // is in it and that the plan doesn't read on the drive (in Recently deleted, or
-            // taken along): the engine brings it back where this client has it
-            // (`known_state`: the item here before the row in Recently deleted), whatever
-            // folder the drive had it in last (a newer client moved it before it was removed:
-            // filesync #626).
-            let back_here = |n: NodeId| waiting.contains(&n) && !server.contains(n);
+            // Whether `n`, set aside, is a folder the engine brings back where this client has
+            // it: one in Recently deleted that waits there (`waiting`) and that a node the plan
+            // reads on the drive is in (`brought_back`: live, and not taken along by a
+            // removal, which reads as deleted and brings nothing back). `known_state` takes
+            // the item here before the row in Recently deleted, so it comes back in the
+            // folder it is in here, whatever folder the drive had it in last (a newer client
+            // moved it before it was removed: filesync #626).
+            // Nor followed: a second folder gone there above the one it is in here (the
+            // engine brings each back in turn; this goes one folder up), and a folder this
+            // client knows by its base alone.
+            let back_here = |n: NodeId| waiting.contains(&n) && brought_back.contains(&n);
             let mut kept: BTreeSet<NodeId> = BTreeSet::new();
             let mut orphan_out: BTreeSet<NodeId> = BTreeSet::new();
             let reaches = |aside: &BTreeSet<NodeId>, kept: &BTreeSet<NodeId>, mut at: NodeId| {
