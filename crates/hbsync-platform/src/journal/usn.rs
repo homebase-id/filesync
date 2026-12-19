@@ -102,8 +102,7 @@ impl ChangeJournal for UsnJournal {
         Ok(format!("usn:{:x}:{}", data.UsnJournalID, data.NextUsn))
     }
 
-    /// The volume's, of a fixed size (often 32 MiB on a system volume): everything written
-    /// on the volume fills it.
+    /// The volume's, of a fixed size: everything written on the volume fills it.
     fn ages(&self) -> bool {
         true
     }
@@ -131,7 +130,10 @@ impl ChangeJournal for UsnJournal {
         if data.UsnJournalID != journal_id {
             return Err(JournalError::Unusable("USN journal was recreated".into()));
         }
-        if start < data.LowestValidUsn {
+        // (The first record still held: `LowestValidUsn`, asked here before, is the journal
+        // instance's first ever and never moves, so a position passed by was only found by
+        // the read failing, with the OS's words for it.)
+        if start < data.FirstUsn {
             return Err(JournalError::Unusable("USN journal wrapped".into()));
         }
         // A position the journal hasn't reached: the volume was put back as it was earlier (an
