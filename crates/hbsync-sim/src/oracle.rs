@@ -668,11 +668,19 @@ impl Sim {
                         Some(_) => reaches(&aside, &kept, here.parent),
                         // Gone there (or never there): kept where it changed or moved here
                         // (an edit or a move wins over a delete, §4), or holds what waits that
-                        // the merge places in it (a live child keeps its folder, §6.3).
+                        // the merge places in it (a live child keeps its folder, §6.3): one
+                        // made or moved here, or a folder in Recently deleted that waits
+                        // there for what is in it. That one the engine brings back where this
+                        // client has it (`known_state`: the item here before the row in
+                        // Recently deleted), whatever folder the drive had it in last (a newer
+                        // client moved it before it was removed: filesync #626), and with it
+                        // the folder it is in here.
                         None => {
                             let moved = (client.base.get(*k)).is_some_and(|b| !b.same_place(here));
+                            let back_here =
+                                |c: &NodeId| waiting.contains(c) && !server.contains(*c);
                             let holds = (client.local.children(*k))
-                                .any(|c| aside.contains(&c) && placed_here(c));
+                                .any(|c| aside.contains(&c) && (placed_here(c) || back_here(&c)));
                             (changed(*k) || moved || holds) && reaches(&aside, &kept, here.parent)
                         }
                     })
