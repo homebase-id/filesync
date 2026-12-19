@@ -535,10 +535,14 @@ impl Executor<'_> {
         }
         // Whatever the plan lists, only what is synced here goes (§7): an item with no base, or
         // changed since, is the only copy of something, and the plan's own check is a debug one.
-        // Not in a read-only folder, whose plan also lets go of what the drive holds (§13).
-        if self.folder.read_only.is_none()
-            && let Some((unsynced, why)) = self.db.read(|s| unsynced(s, &rows))?
-        {
+        // In a folder another identity shares, whose plan also lets go of what the drive
+        // holds (§13), that goes too, and nothing else (filesync #542).
+        let shared = self.folder.read_only.is_some();
+        let not_synced = self.db.read(|s| match shared {
+            false => unsynced(s, &rows),
+            true => unsynced_nor_held(s, &rows),
+        })?;
+        if let Some((unsynced, why)) = not_synced {
             tracing::warn!(
                 "{}: not deleted here: the plan lists {}, {why}",
                 row.path,

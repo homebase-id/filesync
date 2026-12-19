@@ -155,6 +155,39 @@ pub(super) fn unsynced<'a>(
     Ok(None)
 }
 
+/// [`unsynced`], for a folder another identity shares (§13), whose plan also lets go of what
+/// the drive holds: the first of `rows` that is neither the version its base records nor an
+/// item the drive holds as it is here (the same kind; a file, the same bytes: of its node's
+/// version on the drive, or in Recently deleted, where a folder's removal took it along).
+/// The planner's own rule for what going back to the drive's state loses (`loses_here`),
+/// asked of the state DB. A file not hashed is never one the drive is known to hold. One read
+/// more for each item that isn't its base's version.
+pub(super) fn unsynced_nor_held<'a>(
+    s: &ReadTx<'_>,
+    rows: &'a [LocalRow],
+) -> Result<Option<(&'a LocalRow, &'static str)>, StateError> {
+    for r in rows {
+        let Some(found) = unsynced(s, std::slice::from_ref(r))? else {
+            continue;
+        };
+        let drives = match s.get_mirror(r.node)? {
+            Some(live) => Some(live),
+            None => s.removed_by_node(r.node)?.map(|removed| removed.row),
+        };
+        let held = drives.is_some_and(|d| {
+            d.kind == r.kind
+                && match r.kind {
+                    NodeKind::Folder => true,
+                    NodeKind::File => r.hash.is_some() && d.file.map(|f| f.hash) == r.hash,
+                }
+        });
+        if !held {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
 /// How a check looks at an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Look {
