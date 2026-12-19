@@ -1649,11 +1649,16 @@ fn what_waits_in_a_folder_brought_back_keeps_the_folder_it_is_in_here() {
         ["A", "b", "b/a", "b/a/c.txt", "b/a/c.txt/a"],
         "c0 keeps what waits, and the folders it is in here"
     );
-    assert_eq!(
-        sim.server_paths(),
-        ["A"],
-        "nothing of it is written meanwhile"
+    // On the drive as before, by node (none of them has a path there): nothing of it is
+    // written meanwhile.
+    let node = |path| sim.item(0, path).expect(path);
+    assert!(sim.is_removed(node("b/a")), "b/a stays in Recently deleted");
+    assert!(sim.is_removed(node("b/a/c.txt")), "and so does c.txt");
+    assert!(
+        !sim.is_removed(node("b/a/c.txt/a")),
+        "what is in it is live"
     );
+    assert_eq!(sim.server_paths(), ["A"]);
 }
 
 /// A file synced on both clients that waits for a folder no client reads (a newer client moved
