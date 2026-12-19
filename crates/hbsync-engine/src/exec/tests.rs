@@ -5936,6 +5936,135 @@ fn what_is_settled_or_let_go_counts_as_done() -> R {
     Ok(())
 }
 
+/// A file on the drive at `B1` whose item here holds `here`, with a base at `B0` if `synced`;
+/// and the download of it over that item.
+fn a_download_over(
+    h: &mut Harness,
+    here: &[u8],
+    synced: bool,
+) -> Result<(NodeId, Op), Box<dyn std::error::Error>> {
+    let (b, b_at) = h.seed("b", b"B1")?;
+    h.local_file("b", b, here)?;
+    let b0 = h.content(b"B0");
+    let before = some_version();
+    if synced {
+        h.db.write(|s| {
+            s.folder().put_base(&BaseRow {
+                local_hash: Some(b0.hash),
+                ..BaseRow::new(b, NodeState::file(NodeId::ROOT, "b", b0), before)
+            })
+        })?;
+    }
+    let download = Op::LocalDownload {
+        node: b,
+        parent: NodeId::ROOT,
+        name: "b".into(),
+        replace: true,
+        keep_x: false,
+        tags: Tags::default(),
+        drive: Some(Box::new(DriveVersion {
+            state: NodeState::file(NodeId::ROOT, "b", h.content(b"B1")),
+            at: b_at,
+            base_at: synced.then_some(before.version),
+        })),
+    };
+    Ok((b, download))
+}
+
+/// A download replaces the file here where that holds the version its base records.
+#[test]
+fn a_download_replaces_the_version_that_synced() -> R {
+    let mut h = Harness::new()?;
+    let (_, download) = a_download_over(&mut h, b"B0", true)?;
+    let report = h.run(vec![download])?;
+    assert_eq!(report.done, 1, "{report:?}");
+    assert_eq!(fs::read(h.at("b")?)?, b"B1");
+    Ok(())
+}
+
+/// What synced is told by the local hash it synced with, where the drive's content is hashed
+/// otherwise (another client's SHA-256), and by the base's content where it has no local hash
+/// yet (a wanted base an item was adopted for): both are replaced. A rule that went by the
+/// base's content alone would hold every file another client hashed otherwise for edited.
+#[test]
+fn a_download_replaces_what_synced_under_another_hash_or_a_wanted_base() -> R {
+    for wanted in [false, true] {
+        let mut h = Harness::new()?;
+        let (b, download) = a_download_over(&mut h, b"B0", true)?;
+        h.db.write(|s| {
+            let mut base = s.get_base(b)?.expect("its base");
+            match wanted {
+                true => base.local_hash = None,
+                false => {
+                    let other = hash_bytes(b"B0", hbsync_fileio::HashAlgorithm::Sha256);
+                    assert_ne!(Some(other), base.local_hash, "another algorithm");
+                    base.state.content.as_mut().expect("a file").hash = other;
+                }
+            }
+            s.folder().put_base(&base)
+        })?;
+        let report = h.run(vec![download])?;
+        assert_eq!(report.done, 1, "{wanted}: {report:?}");
+        assert_eq!(fs::read(h.at("b")?)?, b"B1");
+    }
+    Ok(())
+}
+
+/// Whatever its plan says, a download leaves a file edited here since it synced as it is, for
+/// the next plan (#541: whether it changed here was the planner's judgement alone, and a
+/// download planned over an edit would have replaced the only copy of it).
+#[test]
+fn a_download_planned_over_an_edit_replaces_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (_, download) = a_download_over(&mut h, b"edited here", true)?;
+    let report = h.run(vec![download])?;
+    assert!(skipped_as_unsynced(&report), "{report:?}");
+    assert_eq!(fs::read(h.at("b")?)?, b"edited here");
+    Ok(())
+}
+
+/// Nor one that never synced (no base).
+#[test]
+fn a_download_planned_over_an_item_never_synced_replaces_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (_, download) = a_download_over(&mut h, b"only here", false)?;
+    let report = h.run(vec![download])?;
+    assert!(skipped_as_unsynced(&report), "{report:?}");
+    assert_eq!(fs::read(h.at("b")?)?, b"only here");
+    Ok(())
+}
+
+/// Nor one not hashed yet: its bytes aren't known to be its base's. It is read again first.
+#[test]
+fn a_download_planned_over_a_file_not_hashed_replaces_nothing() -> R {
+    let mut h = Harness::new()?;
+    let (b, download) = a_download_over(&mut h, b"B0", true)?;
+    h.db.write(|s| {
+        let row = s.local_by_node(b)?.expect("its row");
+        s.folder().put_local(&LocalRow { hash: None, ..row })
+    })?;
+    let report = h.run(vec![download])?;
+    assert!(skipped_as_unsynced(&report), "{report:?}");
+    assert_eq!(fs::read(h.at("b")?)?, b"B0");
+    assert_eq!(report.rescan, [RelPath::root()], "hashed by a scan");
+    Ok(())
+}
+
+/// A file that holds the drive's bytes already is no one's only copy: the download goes over
+/// it, base or none (made here alike, say).
+#[test]
+fn a_download_goes_over_a_file_that_holds_the_drives_bytes() -> R {
+    for synced in [true, false] {
+        let mut h = Harness::new()?;
+        let (b, download) = a_download_over(&mut h, b"B1", synced)?;
+        let report = h.run(vec![download])?;
+        assert_eq!(report.done, 1, "{synced}: {report:?}");
+        assert_eq!(fs::read(h.at("b")?)?, b"B1");
+        assert!(h.base(b)?.is_some(), "{synced}: settled");
+    }
+    Ok(())
+}
+
 /// Nor does a forget (§10), which deletes here the same way.
 #[test]
 fn a_forget_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {

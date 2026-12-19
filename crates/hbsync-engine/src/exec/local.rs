@@ -546,9 +546,7 @@ impl Executor<'_> {
             );
             // Files not hashed are read again first (§6.3), as the delete of one alone asks:
             // not a new one, hashed as it is sent.
-            let unhashed =
-                |r: &&LocalRow| r.kind == NodeKind::File && r.hash.is_none() && !r.send_hash;
-            let mut dirs: Vec<RelPath> = (rows.iter().filter(unhashed))
+            let mut dirs: Vec<RelPath> = (rows.iter().filter(|r| unhashed(r)))
                 .map(|r| r.path.parent().unwrap_or_default())
                 .collect();
             dirs.dedup();
