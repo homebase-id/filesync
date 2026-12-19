@@ -397,8 +397,6 @@ mod tests {
         // (Its own folders under the test's: the page counts what they hold, and this
         // computer's real Pictures, Music and Videos aren't the test's to read, #613.)
         let own = folders::OwnFolders::Under(dir.path().join("own"));
-        std::fs::create_dir_all(dir.path().join("own/Pictures/2026"))?;
-        std::fs::write(dir.path().join("own/Pictures/2026/a.jpg"), "12345")?;
         let pages = Pages::start_with(paths.clone(), send, own)?;
         let page = request(&pages.url("folders"), "GET", "")?;
         assert!(page.contains("Log in to Homebase first"), "{page}");
@@ -414,10 +412,6 @@ mod tests {
         for role in hbsync_types::Role::ALL {
             assert!(page.contains(role.name()), "{role:?}: {page}");
         }
-        assert!(
-            page.contains("1 files, 5 bytes"),
-            "Pictures counted: {page}"
-        );
         assert!(page.contains("Not recommended"), "Downloads");
         // Only roles it knows; nothing set up on this computer's real folders here.
         let page = request(&pages.url("folders/add"), "POST", "role=papers")?;

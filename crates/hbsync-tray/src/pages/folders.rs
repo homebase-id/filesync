@@ -18,7 +18,8 @@ const COUNT_AT_MOST: usize = 200_000;
 const COUNT_FOR: Duration = Duration::from_secs(2);
 
 /// A count that isn't back this long after the page's time for counting is up is left out of
-/// the page (it stops within an entry of that time, unless the folder itself doesn't answer).
+/// the page (it stops within an entry, or a folder opened, of that time, unless the folder
+/// itself doesn't answer).
 const COUNT_LATE: Duration = Duration::from_millis(250);
 
 /// Where the user's own folders are.
@@ -70,8 +71,11 @@ impl Counting {
         let started = std::thread::Builder::new()
             .name("hbsync-tray-count".into())
             .spawn(move || {
-                let size = count(&folder, until);
-                lock(&under_way.0).remove(&folder);
+                // Out of the set however the count ends (a panic too): else the folder
+                // would never be counted again.
+                let folder = Ended(under_way, folder);
+                let size = count(&folder.1, until);
+                drop(folder);
                 // (Nobody waits any more for one that came late.)
                 let _ = counted.send(size);
             });
@@ -80,6 +84,15 @@ impl Counting {
             return String::new();
         }
         done.recv_timeout(left + COUNT_LATE).unwrap_or_default()
+    }
+}
+
+/// A count under way that ended: its folder is counted again by a later page.
+struct Ended(Counting, PathBuf);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        lock(&self.0.0).remove(&self.1);
     }
 }
 
@@ -455,19 +468,27 @@ fn small(text: &str) -> String {
 /// stopped early.
 fn size(path: &Path, until: Instant) -> String {
     let (mut files, mut bytes, mut seen) = (0u64, 0u64, 0usize);
+    let more_than = |files, bytes| {
+        format!(
+            "<span class=small>more than {} files, {}</span>",
+            words::count(files),
+            words::bytes(bytes)
+        )
+    };
     let mut todo = vec![path.to_path_buf()];
     while let Some(dir) = todo.pop() {
+        // Before each folder is opened too: a tree of empty folders has no entry to stop at,
+        // and nobody waits for a count that reads on past its time.
+        if Instant::now() > until {
+            return more_than(files, bytes);
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             seen += 1;
             if seen > COUNT_AT_MOST || Instant::now() > until {
-                return format!(
-                    "<span class=small>more than {} files, {}</span>",
-                    words::count(files),
-                    words::bytes(bytes)
-                );
+                return more_than(files, bytes);
             }
             match entry.file_type() {
                 Ok(t) if t.is_dir() => todo.push(entry.path()),
@@ -489,6 +510,22 @@ fn size(path: &Path, until: Instant) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a folder holds is counted through [`Counting`] as before: files and their bytes,
+    /// folders below included.
+    #[test]
+    fn a_folder_is_counted_off_the_page() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir_all(dir.path().join("2026/empty"))?;
+        std::fs::write(dir.path().join("2026/a.jpg"), "12345")?;
+        let soon = Instant::now() + Duration::from_secs(30);
+        let counted = Counting::default().size_by(dir.path(), soon, size);
+        assert_eq!(counted, "<span class=small>1 files, 5 bytes</span>");
+        // Its time up before a folder is opened: "more than", at once.
+        let late = size(dir.path(), Instant::now() - Duration::from_millis(1));
+        assert!(late.contains("more than 0 files"), "{late}");
+        Ok(())
+    }
 
     /// A folder whose count doesn't come back doesn't hold the page (#613): nothing is said
     /// of its size once the page's time is up, it isn't counted again while that count is
