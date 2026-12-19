@@ -591,6 +591,13 @@ impl Sim {
                     !b.same_place(here) && server.get(n).is_none_or(|d| d.same_place(b))
                 })
             };
+            // Whether `n`, set aside, is a folder in Recently deleted that waits there for what
+            // is in it and that the plan doesn't read on the drive (in Recently deleted, or
+            // taken along): the engine brings it back where this client has it
+            // (`known_state`: the item here before the row in Recently deleted), whatever
+            // folder the drive had it in last (a newer client moved it before it was removed:
+            // filesync #626).
+            let back_here = |n: NodeId| waiting.contains(&n) && !server.contains(n);
             let mut kept: BTreeSet<NodeId> = BTreeSet::new();
             let mut orphan_out: BTreeSet<NodeId> = BTreeSet::new();
             let reaches = |aside: &BTreeSet<NodeId>, kept: &BTreeSet<NodeId>, mut at: NodeId| {
@@ -668,19 +675,12 @@ impl Sim {
                         Some(_) => reaches(&aside, &kept, here.parent),
                         // Gone there (or never there): kept where it changed or moved here
                         // (an edit or a move wins over a delete, §4), or holds what waits that
-                        // the merge places in it (a live child keeps its folder, §6.3): one
-                        // made or moved here, or a folder in Recently deleted that waits
-                        // there for what is in it. That one the engine brings back where this
-                        // client has it (`known_state`: the item here before the row in
-                        // Recently deleted), whatever folder the drive had it in last (a newer
-                        // client moved it before it was removed: filesync #626), and with it
-                        // the folder it is in here.
+                        // stays in it (a live child keeps its folder, §6.3): what the merge
+                        // places in it, or a folder brought back in it (`back_here`).
                         None => {
                             let moved = (client.base.get(*k)).is_some_and(|b| !b.same_place(here));
-                            let back_here =
-                                |c: &NodeId| waiting.contains(c) && !server.contains(*c);
                             let holds = (client.local.children(*k))
-                                .any(|c| aside.contains(&c) && (placed_here(c) || back_here(&c)));
+                                .any(|c| aside.contains(&c) && (placed_here(c) || back_here(c)));
                             (changed(*k) || moved || holds) && reaches(&aside, &kept, here.parent)
                         }
                     })
