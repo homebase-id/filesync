@@ -833,9 +833,9 @@ impl Reconciler<'_> {
             self.unfork(n);
             // A conflict copy left out with the folder it is to be made in, its original
             // elsewhere (the drive moved that one out): the original waits with it. Not one
-            // whose original is left out here too, met after its copy (they come in id
-            // order): that one's copy simply isn't made, above, and nothing is told of it
-            // (filesync #627).
+            // whose original is left out here too, met after its copy (the walk goes folder
+            // by folder, a folder's items by id): that one's copy simply isn't made, above,
+            // and nothing is told of it (filesync #627).
             if let Some(original) = self.forked_into(n).filter(|o| !out.contains(o)) {
                 self.fork_waits(original);
             }
