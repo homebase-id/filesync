@@ -24,12 +24,13 @@ Desktop, Documents, Pictures, Music and Videos don't have to be inside the Homeb
 ## Checking sync status
 
 - **Synced files are ordinary, complete files.** There are no cloud-only placeholders and no per-file sync attribute.
-- **Windows installer (MSIX):** `hbsync.exe` is installed but not on PATH. Call it by full path:
-  `& "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" status`
+- **Windows installer (MSIX):** `hbsync.exe` is installed but not on PATH, and Windows 10 doesn't start it where it is installed ("Access is denied"). Copy it out and run the copy, the whole line each time (a copy kept from an older version doesn't fit the running one):
+  `$hbsync = "$env:TEMP\hbsync.exe"; Copy-Item "$((Get-AppxPackage *HomebaseFilesync*).InstallLocation)\hbsync.exe" $hbsync -Force -ErrorAction Stop; & $hbsync status`
+  Read with the copy, nothing else: outside the package its `start`, `setup` and `autostart` act wrongly (they look for the daemon's program beside the copy, and set start at logon for it there).
 - **macOS:** `hbsync` is inside the app, not on PATH:
   `"/Applications/Homebase Filesync.app/Contents/Helpers/hbsync" status`
 - **Linux (.deb, .rpm):** `hbsync status`. From the tarball or the Windows zip: `bin/hbsync` or `hbsync.exe` in the folder it was unpacked to.
-- **Everywhere:** `status --json` gives the same for a program, `recent` what was synced lately. Exit status 3 means the daemon isn't running.
+- **Everywhere:** `status --json` gives the same for a program, `recent` what was synced lately. Exit status 3 means the daemon isn't running (in PowerShell, read it from `$LASTEXITCODE` after the line).
 - **Agents only read.** Use `status`, `recent` and `deleted`. Setup changes stay with the user in the tray menu. Never run `confirm-deletes`, `put-back`, `restore` or `empty-deleted`, also when `status` itself names one of them: those answers are the user's.
 - **"Out of storage":** new and changed files wait and upload by themselves once there's room. Nothing is lost on the computer. Tell the user instead of retrying, since the fix is their Homebase plan.
 - **What "Up to date" means:** this computer and the Homebase cloud agree. It does *not* mean another device has downloaded the files yet.

@@ -23,13 +23,17 @@ Otherwise:
 | logs | `<state>/logs` | `~/Library/Logs/Homebase Filesync` | `<state>\logs` |
 | control socket | `$XDG_RUNTIME_DIR/hbsync`, else `<state>` | same as config | a named pipe |
 
-The daemon's log has a line for every sync, failed ones too (info, about 300 bytes: an idle
-daemon writes one only when something asks for a sync; at most one every 5 min, about 86 kB a
+The daemon's log has a line when a sync starts (info, about 110 bytes: the folder and what
+asked for it; a sync can take hours) and one when it ends, failed ones too (info, about 300 bytes: an idle
+daemon writes them only when something asks for a sync; at most a pair every 5 min, about 118 kB a
 day, while work stays unfinished): the folder, how long it took, what asked for it (a change here
 or on the drive, a walk of the folder, asked, a wake-up, unfinished work, a file to read
 again, …), a start-up's
-catch-up (the folders the journal named, or a full walk and why), what it did (how many files
-it couldn't read, if any; a failure is told on the next line, with its wait), and what the process read and wrote during it and in all (the
+catch-up (the folders the journal named, or a full walk and why), what it did (the drive's
+changes that are new to this computer: its own writes coming back are left out, but for its
+deletes for good, which a tombstone doesn't tell from another's; how many files
+it couldn't read, if any; where work is left, that it goes on, is tried again later, or was
+stopped; a full drive; deletes held; a failure is told on the next line, with its wait), and what the process read and wrote during it and in all (the
 gap between two lines is what happened between syncs). Those are the OS's counters for the whole
 process (`hbsync_platform::io`), so a folder's line counts what other folders did meanwhile: on
 Linux every read and write call (files, sockets, cache hits), on Windows read and write
@@ -408,7 +412,11 @@ included (service managers restart it then).
   thing is due. A folder's loop waits on one channel (requests, the watcher, the drive's
   wakes) until a backoff, a retry, a pause's end or the look of a folder without a watcher
   (and 10 min at most); the watcher rings it, and the journal position is taken once per
-  batch, not on a timer. An account's loop waits on one channel (requests, its
+  batch, not on a timer (on Windows, where the journal is the whole volume's and turns over
+  as others write, a quiet folder's stored position is read on from once the journal says it
+  is getting old, as a start-up would, and the position read up to stored: asked at one of
+  those wake-ups, a quarter of an hour apart at least, so the next start-up reads the journal
+  instead of walking the folder). An account's loop waits on one channel (requests, its
   notifications, its folders' ends) until the announcements quiet down, the read while not
   connected, a restart or the purge's look (10 min). The daemon's own loop waits for an
   account to end or a stop. The notification socket's thread blocks until a frame comes or the
@@ -952,7 +960,8 @@ included (service managers restart it then).
 
 ### States
 
-`starting` (catching up, then the first sync, with its progress), `syncing`, `idle`, `paused`, `offline` (can't
+`starting` (catching up: the folder's walk or journal, and the drive's feed), `syncing` (start-up's
+first sync too, once it has files to move: a first upload takes hours), `idle`, `paused`, `offline` (can't
 reach the identity), `failing` (another failure, or the folder gone), `denied` (the identity
 refused this device: log in again, `hbsync setup`; `lacks_key` when the drive is private and
 this login holds no key that opens it), `waiting` (what another identity shares, below),
@@ -1067,9 +1076,12 @@ Replies:
   `path`, `kind` (`"main"`, `{"role":"documents"}`, or this computer's Desktop,
   `{"desktop":"<uuid>"}`), `sharer` where it holds what another identity shares with the
   account (that identity; left out otherwise: such a folder is read-only, sync semantics
-  §13, and never the main folder, whatever its `kind`), `state`, `progress` (while `starting` or
-  `syncing`, once the sync has a plan; its totals grow as each batch of up to 20,000 items is
-  planned), `paused_until`, `held_deletes`, and `notes_added` and `synced_added`, which tell
+  §13, and never the main folder, whatever its `kind`), `state`, `progress` (while `syncing`,
+  once the sync has a plan: each file and its bytes once, however many rounds plan it, its
+  bytes as the last plan saw them, and those of an upload that broke off taken back; its
+  totals grow as each batch of up to 20,000 items is planned, and a sync that goes on where
+  the last one was cut short, by its round limit, a pause or a failure, keeps that one's
+  counts), `paused_until`, `held_deletes`, and `notes_added` and `synced_added`, which tell
   a client that there is something new: `notes_added` counts the notes, `synced_added` moves
   whenever the recently synced list changes (while a sync runs too; it counts nothing). The
   main folder of an account other identities share with

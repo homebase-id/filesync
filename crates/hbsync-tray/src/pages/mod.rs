@@ -86,6 +86,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Pages {
     /// Starts serving on a free port.
     pub(crate) fn start(paths: Paths, send: Sender) -> std::io::Result<Pages> {
+        Self::start_with(paths, send, folders::OwnFolders::Os)
+    }
+
+    /// [`Pages::start`], the user's own folders taken from `own`.
+    fn start_with(paths: Paths, send: Sender, own: folders::OwnFolders) -> std::io::Result<Pages> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let secret = uuid::Uuid::new_v4().simple().to_string();
         let base = format!(
@@ -113,6 +118,8 @@ impl Pages {
             secret,
             paths,
             send,
+            own,
+            counting: Default::default(),
         };
         std::thread::Builder::new()
             .name("hbsync-tray-pages".into())
@@ -180,6 +187,10 @@ struct Server {
     secret: String,
     paths: Paths,
     send: Sender,
+    /// Where the user's own folders are, for the folders page.
+    own: folders::OwnFolders,
+    /// The folders being counted for the folders page.
+    counting: folders::Counting,
 }
 
 impl Server {
@@ -383,7 +394,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let send: Sender = Arc::new(|_| {});
         let paths = Paths::under(&dir.path().join("home"));
-        let pages = Pages::start(paths.clone(), send)?;
+        // (Its own folders under the test's: the page counts what they hold, and this
+        // computer's real Pictures, Music and Videos aren't the test's to read, #613.)
+        let own = folders::OwnFolders::Under(dir.path().join("own"));
+        let pages = Pages::start_with(paths.clone(), send, own)?;
         let page = request(&pages.url("folders"), "GET", "")?;
         assert!(page.contains("Log in to Homebase first"), "{page}");
 
@@ -415,7 +429,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let send: Sender = Arc::new(|_| {});
         let paths = Paths::under(&dir.path().join("home"));
-        let pages = Pages::start(paths.clone(), send)?;
+        let own = folders::OwnFolders::Under(dir.path().join("own"));
+        let pages = Pages::start_with(paths.clone(), send, own)?;
         let a: hbsync_app::Identity = "anna.example.com".into();
         let (main, desk) = (dir.path().join("Homebase"), dir.path().join("Desk"));
         std::fs::create_dir_all(&main)?;

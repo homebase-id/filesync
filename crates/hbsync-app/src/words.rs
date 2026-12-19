@@ -535,10 +535,8 @@ fn on_their_way(s: &FolderStatus) -> String {
 /// What a folder's sync is doing, in one line: the tray's status line and the head of `hbsync status`.
 pub fn status_line(s: &FolderStatus, now: u64) -> String {
     match s.state {
-        State::Starting if s.progress.is_none() => "Catching up…".into(),
-        // Start-up's first sync shows its progress like any other: on a new install it can take
-        // hours.
-        State::Starting | State::Syncing => match &s.progress {
+        State::Starting => "Catching up…".into(),
+        State::Syncing => match &s.progress {
             Some(p) => format!("Syncing {}", progress(p)),
             None => "Syncing…".into(),
         },

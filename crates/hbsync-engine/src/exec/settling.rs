@@ -36,6 +36,9 @@ impl Executor<'_> {
                 .collect::<Result<Vec<_>, StateError>>()
         })?;
         self.note(settled);
+        // What was counted for them and is as it should be without its operation: an upload
+        // that landed though its answer was lost.
+        self.progress.done_otherwise(nodes.iter().copied());
         self.report.done += nodes.len();
         Ok(())
     }

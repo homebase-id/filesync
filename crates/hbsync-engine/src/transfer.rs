@@ -24,6 +24,10 @@ use hbsync_platform::Fingerprint;
 use hbsync_remote::{
     Answers, BATCH_FILES, ErrorClass, NodeMeta, Pace, Planned, Remote, RemoteError, Upload,
 };
+use hbsync_types::activity::SyncedKind;
+
+#[cfg(doc)]
+use crate::activity::Counters;
 use hbsync_types::{ContentHash, NodeId, RemoteFileId, Target, Written};
 
 use crate::policy::{InRun, policy};
@@ -95,6 +99,36 @@ impl Throttle {
 pub(crate) struct Meter<'a> {
     pub throttle: Option<Throttle>,
     pub moved: Option<&'a AtomicU64>,
+}
+
+/// One upload's bytes through a [`Meter`], counted for themselves too, so that it ends as
+/// its file's size in the count of bytes moved, or as nothing (filesync #588: bytes done ran
+/// ahead of the total, which holds each file's size once). An upload has no resume: what a
+/// try that fails sent is sent again by the next. And what is sent isn't the file's size to
+/// the byte (encrypted, up to a block more). A download's bytes stay as they came: its
+/// partial file is gone on with (where it isn't, a hash that doesn't fit or a file changed
+/// on the drive meanwhile, they count twice).
+struct OneUpload<'a> {
+    meter: &'a Meter<'a>,
+    sent: AtomicU64,
+}
+
+impl Pace for OneUpload<'_> {
+    fn take(&self, bytes: usize) {
+        self.meter.take(bytes);
+        self.sent.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
+
+impl OneUpload<'_> {
+    /// The try ended: its bytes count as `size`, whatever it sent.
+    fn ended_as(&self, size: u64) {
+        if let Some(moved) = self.meter.moved {
+            let sent = self.sent.load(Ordering::Relaxed);
+            moved.fetch_add(size.saturating_sub(sent), Ordering::Relaxed);
+            moved.fetch_sub(sent.saturating_sub(size), Ordering::Relaxed);
+        }
+    }
 }
 
 /// Uploads: the remote paces what it sends.
@@ -217,6 +251,16 @@ impl Job {
         match self {
             Job::Download(Download { size, .. }) | Job::Upload { size, .. } => *size,
             Job::Meta { .. } => 0,
+        }
+    }
+
+    /// What a job that moves bytes shows as once done ([`crate::activity::kind_of`] of its
+    /// operation).
+    pub fn shows(&self) -> Option<SyncedKind> {
+        match self {
+            Job::Download(_) => Some(SyncedKind::Downloaded),
+            Job::Upload { .. } => Some(SyncedKind::Uploaded),
+            Job::Meta { .. } => None,
         }
     }
 
@@ -533,13 +577,25 @@ fn run_job(remote: &dyn Remote, job: &Job, meter: &Meter<'_>) -> JobResult {
                     unchanged: &unchanged,
                 },
             };
+            let sent = OneUpload {
+                meter,
+                sent: AtomicU64::new(0),
+            };
             let upload = Some(Upload {
                 hash,
                 size: *size,
                 reader: &mut reader,
-                pace: Some(meter),
+                pace: Some(&sent),
             });
-            match write(remote, meta, target.as_ref(), *from, upload) {
+            let written = write(remote, meta, target.as_ref(), *from, upload);
+            sent.ended_as(match &written {
+                // The file's bytes are on the drive: by this try, or by an earlier one this
+                // one found there. (One on its way to another identity's drive counts when
+                // it has landed: asked again then, or settled, [`Counters::done_otherwise`].)
+                Ok(_) | Err(RemoteError::AlreadyExists) => *size,
+                Err(_) => 0,
+            });
+            match written {
                 // Its change time from before the read: one that moved while it was read
                 // (its bytes with it, maybe) differs from the row's at the next scan.
                 Ok(written) => Ok(JobResult::Written(written, Some(before.ctime_ns))),

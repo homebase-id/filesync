@@ -6040,6 +6040,31 @@ fn a_download_goes_over_a_file_that_holds_the_drives_bytes() -> R {
     Ok(())
 }
 
+/// What a sync counted for a node and its plan no longer asks for is done when the node is
+/// settled (an upload that landed though its answer was lost) or let go with its folder
+/// (#588): else the totals stay short of it for as long as the sync goes on.
+#[test]
+fn what_is_settled_or_let_go_counts_as_done() -> R {
+    use hbsync_types::activity::SyncedKind::Uploaded;
+    let mut h = Harness::new()?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    let landed = NodeId::new();
+    let progress = Arc::new(crate::activity::Counters::default());
+    progress.planned([(landed, Uploaded), (a, Uploaded)].into_iter());
+    progress.sized([(landed, Uploaded, 10), (a, Uploaded, 5)].into_iter());
+    let mut subtree = vec![d, a];
+    subtree.sort();
+    let ops = vec![Op::Forget { node: d, subtree }, Op::Settle { node: landed }];
+    let report = Executor::new(&mut h.db, &h.remote, &h.folder, &h.cfg)
+        .with_progress(Arc::clone(&progress))
+        .run(ops)?;
+    assert_eq!(report.done, 2, "{report:?}");
+    let p = progress.get();
+    assert_eq!((p.files_done, p.files_total), (2, 2));
+    assert_eq!((p.bytes_done, p.bytes_total), (15, 15));
+    Ok(())
+}
+
 /// Nor does a forget (§10), which deletes here the same way.
 #[test]
 fn a_forget_whose_plan_lists_an_item_never_synced_takes_nothing() -> R {
