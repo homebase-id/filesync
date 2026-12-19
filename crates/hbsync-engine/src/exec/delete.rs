@@ -145,6 +145,9 @@ pub(super) fn unsynced<'a>(
 }
 
 /// Why the item of `row` isn't the version its `base` records, if it isn't ([`unsynced`]).
+/// (Whatever the base's content state: the planner takes an item under an online-only base
+/// for unchanged, `bytes_changed_here`; nothing makes one yet, and what does will have to
+/// say here what such an item is.)
 pub(super) fn not_as_synced(base: Option<&BaseRow>, row: &LocalRow) -> Option<&'static str> {
     Some(match (base, row.kind, row.hash) {
         (None, ..) => "never synced",

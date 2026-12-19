@@ -60,6 +60,9 @@ impl Sim {
                 self.note(|_| {
                     format!("crash c{c}: {node:?}'s old version aside, the new one not in place")
                 });
+                // (As far as the executor got: past its check of what it replaces.)
+                let drives = self.server.live.get(&node).and_then(|n| n.state.content);
+                self.replaced_checked(c, node, drives);
                 self.replace_aside(c, node, parent, name);
             }
             Some(Op::LocalDownload {

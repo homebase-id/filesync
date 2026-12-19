@@ -159,19 +159,6 @@ impl Executor<'_> {
         {
             return Err(rescan(&mut self.report, &row.path));
         }
-        // Whatever the plan says (filesync #541): what a delete here is held to (§7), but for
-        // a file that holds the drive's bytes already. For the next plan.
-        if let Some(row) = &current
-            && row.hash != Some(expected)
-            && let Some(why) = not_as_synced(base.as_ref(), row)
-        {
-            tracing::warn!("{}: not replaced by the drive's version: {why}", row.path);
-            if unhashed(row) {
-                (self.report.rescan).push(row.path.parent().unwrap_or_default());
-            }
-            let why = format!("{} isn't synced ({why})", row.path);
-            return Err(Outcome::stale(why));
-        }
         let target = self.target_path(parent, name)?;
         let created_ms = mirror.created_ms();
         // What it acts on: the drive's version the plan saw, only while the mirror still holds
@@ -194,6 +181,20 @@ impl Executor<'_> {
                 DriveVersion::of(&mirror, base_at).ok_or_else(|| Outcome::stale("not a file"))?
             }
         };
+        // Whatever the plan says (filesync #541): what a delete here is held to (§7), but for
+        // a file that holds the drive's bytes already. For the next plan. (After the look at
+        // the drive's version: a plan the drive overtook is told as that.)
+        if let Some(row) = &current
+            && row.hash != Some(expected)
+            && let Some(why) = not_as_synced(base.as_ref(), row)
+        {
+            tracing::warn!("{}: not replaced by the drive's version: {why}", row.path);
+            if unhashed(row) {
+                (self.report.rescan).push(row.path.parent().unwrap_or_default());
+            }
+            let why = format!("{} isn't synced ({why})", row.path);
+            return Err(Outcome::stale(why));
+        }
         // The item at its place holds the drive's bytes already, of the drive's time: the
         // executable bit is all there is to take, and it is set on the file as it is, nothing
         // fetched (#526). Not where the download does more: tags the version changed (the

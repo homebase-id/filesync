@@ -1901,20 +1901,7 @@ impl Sim {
                 if replace != client.local.contains(node) || !unchanged(client, node) {
                     return Skip;
                 }
-                // What it replaces must be the version its base records, or hold the
-                // drive's bytes already ([`Ledger::replaced_unverified`]): the executor
-                // leaves anything else (`prepare_download`, filesync #541), and no plan is
-                // to ask it to.
-                if replace {
-                    let here = client.local.get(node).and_then(|l| l.content);
-                    let synced =
-                        (client.base.get(node)).is_some_and(|b| same_bytes(b.content, here));
-                    if !synced && !same_bytes(here, content) {
-                        let name = client.name.clone();
-                        self.ledger
-                            .replaced_unverified(|| Some(format!("{name}: {node:?}")));
-                    }
-                }
+                self.replaced_checked(c, node, content);
                 let client = &mut self.clients[c];
                 if !client.local.exists(parent)
                     || client.local.contains(node) && client.local.would_cycle(node, parent)
@@ -2538,6 +2525,36 @@ impl Sim {
         let mut aside = Tree::new();
         aside.insert(node, at_place(client, node, &old));
         client.aside.insert(node, aside);
+    }
+
+    /// A download is about to replace client `c`'s file of `node` with the drive's `content`:
+    /// what is there must be the version its base records (the local hash it synced with,
+    /// else its base's bytes: the oracle's `changed_here`, the executor's `not_as_synced`) or
+    /// hold the drive's bytes already ([`Ledger::replaced_unverified`]). The executor leaves
+    /// such a download (`prepare_download`, filesync #541), and no plan is to ask for one.
+    pub(crate) fn replaced_checked(
+        &mut self,
+        c: usize,
+        node: NodeId,
+        content: Option<FileContent>,
+    ) {
+        let client = &self.clients[c];
+        let Some(here) = client.local.get(node).map(|l| l.content) else {
+            return;
+        };
+        let base = client.base.get(node).map(|b| b.content);
+        let synced_as =
+            (client.extra.get(&node).and_then(|e| e.local_hash)).or(base.flatten().map(|b| b.hash));
+        let synced = base.is_some() && synced_as == here.map(|l| l.hash);
+        if !synced && !same_bytes(here, content) {
+            let name = &client.name;
+            self.ledger.replaced_unverified(|| {
+                Some(format!(
+                    "{name} over {node:?}: here {here:?}, base {base:?} (synced as \
+                     {synced_as:?}), the drive's {content:?}"
+                ))
+            });
+        }
     }
 
     /// The download of `node` committed: its old version aside goes, if it still holds the

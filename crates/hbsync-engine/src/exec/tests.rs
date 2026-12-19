@@ -5957,6 +5957,34 @@ fn a_download_replaces_the_version_that_synced() -> R {
     Ok(())
 }
 
+/// What synced is told by the local hash it synced with, where the drive's content is hashed
+/// otherwise (another client's SHA-256), and by the base's content where it has no local hash
+/// yet (a wanted base an item was adopted for): both are replaced. A rule that went by the
+/// base's content alone would hold every file another client hashed otherwise for edited.
+#[test]
+fn a_download_replaces_what_synced_under_another_hash_or_a_wanted_base() -> R {
+    for wanted in [false, true] {
+        let mut h = Harness::new()?;
+        let (b, download) = a_download_over(&mut h, b"B0", true)?;
+        h.db.write(|s| {
+            let mut base = s.get_base(b)?.expect("its base");
+            match wanted {
+                true => base.local_hash = None,
+                false => {
+                    let other = hash_bytes(b"B0", hbsync_fileio::HashAlgorithm::Sha256);
+                    assert_ne!(Some(other), base.local_hash, "another algorithm");
+                    base.state.content.as_mut().expect("a file").hash = other;
+                }
+            }
+            s.folder().put_base(&base)
+        })?;
+        let report = h.run(vec![download])?;
+        assert_eq!(report.done, 1, "{wanted}: {report:?}");
+        assert_eq!(fs::read(h.at("b")?)?, b"B1");
+    }
+    Ok(())
+}
+
 /// Whatever its plan says, a download leaves a file edited here since it synced as it is, for
 /// the next plan (#541: whether it changed here was the planner's judgement alone, and a
 /// download planned over an edit would have replaced the only copy of it).
