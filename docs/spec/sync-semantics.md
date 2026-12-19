@@ -590,7 +590,9 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   bases go in the commit after. Only what is synced here goes: an item the plan lists with no
   base, or a file whose bytes here aren't its base's, stops the delete before anything moves,
   for the next plan (not in a read-only folder, §13, whose plan also lets go of what the drive
-  holds). A file is checked by its size and mtime and, where ids are
+  holds). A download that would replace a file here is held to the same, in every folder: it
+  replaces only the version its base records, or a file that holds the drive's bytes already;
+  anything else stops it before a byte is fetched, for the next plan. A file is checked by its size and mtime and, where ids are
   stable, its id (its ctime moved with the rename), and also by its hash where those can't prove
   its bytes: a volume whose mtimes are coarse or whose ids aren't stable (FAT, exFAT, HFS+, ext2
   and ext3, a network or FUSE volume; probed once per folder). A folder is first looked at where

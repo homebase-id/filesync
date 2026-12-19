@@ -159,6 +159,24 @@ impl Executor<'_> {
         {
             return Err(rescan(&mut self.report, &row.path));
         }
+        // Whatever the plan says, a download replaces only the version its base records, or
+        // a file that holds the drive's bytes already: one with no base, or changed since, is
+        // the only copy of something, and whether it changed here is the planner's judgement
+        // alone (what a delete here is held to, §7; filesync #541). For the next plan; a file
+        // not hashed is read again first (§6.3).
+        if let Some(row) = &current
+            && row.hash != Some(expected)
+            && let Some((_, why)) = self
+                .db
+                .read(|s| super::delete::unsynced(s, std::slice::from_ref(row)))?
+        {
+            tracing::warn!("{}: not replaced by the drive's version: {why}", row.path);
+            if row.hash.is_none() && !row.send_hash {
+                (self.report.rescan).push(row.path.parent().unwrap_or_default());
+            }
+            let why = format!("{} isn't synced ({why})", row.path);
+            return Err(Outcome::stale(why));
+        }
         let target = self.target_path(parent, name)?;
         let created_ms = mirror.created_ms();
         // What it acts on: the drive's version the plan saw, only while the mirror still holds

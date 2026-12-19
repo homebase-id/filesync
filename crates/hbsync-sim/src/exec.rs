@@ -1901,6 +1901,17 @@ impl Sim {
                 if replace != client.local.contains(node) || !unchanged(client, node) {
                     return Skip;
                 }
+                // A download replaces only the version its base records, or a file that
+                // holds the drive's bytes already (the executor's `prepare_download`,
+                // filesync #541): anything else is left, for the next plan.
+                if replace {
+                    let here = client.local.get(node).and_then(|l| l.content);
+                    let synced =
+                        (client.base.get(node)).is_some_and(|b| same_bytes(b.content, here));
+                    if !synced && !same_bytes(here, content) {
+                        return Skip;
+                    }
+                }
                 if !client.local.exists(parent)
                     || client.local.contains(node) && client.local.would_cycle(node, parent)
                     || !park_occupant(client, parent, &name, Some(node))
