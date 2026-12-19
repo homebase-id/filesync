@@ -126,7 +126,7 @@ Each has its own fix.
 | Tier | Mechanism | Cost at start |
 |---|---|---|
 | A. OS owns change tracking | macOS File Provider (replicated extension) | ~zero, no walk |
-| B. Journal replay | Windows **USN journal** from the stored (JournalId, lastUsn) (unprivileged read via `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`, through a handle to the sync root: **[verified]** unelevated, filesync #604); macOS **FSEvents** `sinceWhen = lastEventId` | proportional to *changes* |
+| B. Journal replay | Windows **USN journal** from the stored (JournalId, lastUsn) (unprivileged read via `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`, through a handle to the sync root: **[verified]** unelevated, filesync #604; the journal is the volume's and of a fixed size, so a quiet folder's stored position is replaced while the daemon runs once it is in the older half of what the journal holds, filesync #607); macOS **FSEvents** `sinceWhen = lastEventId` | proportional to *changes* |
 | C. Fast metadata walk | Windows `NtQueryDirectoryFile`; macOS `getattrlistbulk`; Linux `getdents64` + `statx` (io_uring) | proportional to tree size, metadata only |
 
 Fall back from A→B→C when the journal wrapped or its id changed, the FSEvents UUID changed or

@@ -102,6 +102,28 @@ impl ChangeJournal for UsnJournal {
         Ok(format!("usn:{:x}:{}", data.UsnJournalID, data.NextUsn))
     }
 
+    /// The volume's, of a fixed size (often 32 MiB on a system volume): everything written
+    /// on the volume fills it.
+    fn ages(&self) -> bool {
+        true
+    }
+
+    /// In the older half of what the journal still holds (or out of it already): at the pace
+    /// the volume is written, it lasts about as long again as it has. A journal that can't
+    /// be asked just now says nothing against it.
+    fn aging(&mut self, cursor: &str) -> bool {
+        let Ok(data) = self.volume().and_then(|volume| query(&volume)) else {
+            return false;
+        };
+        match parse(cursor) {
+            Ok((journal_id, at)) if journal_id == data.UsnJournalID => {
+                older_half(at, data.FirstUsn, data.NextUsn)
+            }
+            // Another journal's, or none of one: of no use to a catch-up as it is.
+            _ => true,
+        }
+    }
+
     fn since(&mut self, cursor: &str) -> Result<JournalDelta, JournalError> {
         let (journal_id, mut start) = parse(cursor)?;
         let volume = self.volume()?;
@@ -170,6 +192,12 @@ impl ChangeJournal for UsnJournal {
             cursor: format!("usn:{journal_id:x}:{start}"),
         })
     }
+}
+
+/// Whether the position `at` is in the older half of a journal that holds `first..next`
+/// (below `first`: passed by already).
+fn older_half(at: i64, first: i64, next: i64) -> bool {
+    at < first.saturating_add(next.saturating_sub(first) / 2)
 }
 
 fn parse(cursor: &str) -> Result<(u64, i64), JournalError> {
@@ -253,6 +281,17 @@ mod tests {
     use std::fs;
 
     type R = Result<(), Box<dyn std::error::Error>>;
+
+    /// A position is given up for a newer one once half of what the journal holds is newer
+    /// than it, or the journal has passed it by.
+    #[test]
+    fn a_position_in_the_older_half_is_getting_old() {
+        assert!(!older_half(1_000, 0, 1_000), "the newest");
+        assert!(!older_half(600, 200, 1_000), "in the newer half");
+        assert!(!older_half(600, 200, 1_000) && older_half(599, 200, 1_000));
+        assert!(older_half(100, 200, 1_000), "passed by");
+        assert!(!older_half(5, 5, 5), "an empty journal");
+    }
 
     /// The journal for `root`; none where its file system has none (FAT) or its volume's isn't
     /// active (a new data volume). Not getting it for any other reason fails the test.

@@ -408,7 +408,10 @@ included (service managers restart it then).
   thing is due. A folder's loop waits on one channel (requests, the watcher, the drive's
   wakes) until a backoff, a retry, a pause's end or the look of a folder without a watcher
   (and 10 min at most); the watcher rings it, and the journal position is taken once per
-  batch, not on a timer. An account's loop waits on one channel (requests, its
+  batch, not on a timer (on Windows, where the journal is the whole volume's and turns over
+  as others write, a quiet folder's stored position is replaced once the journal says it is
+  getting old: asked at one of those wake-ups, an hour apart at least, so the next start-up
+  reads the journal instead of walking the folder). An account's loop waits on one channel (requests, its
   notifications, its folders' ends) until the announcements quiet down, the read while not
   connected, a restart or the purge's look (10 min). The daemon's own loop waits for an
   account to end or a stop. The notification socket's thread blocks until a frame comes or the
