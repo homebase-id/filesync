@@ -66,9 +66,11 @@ impl FeedError {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FeedReport {
     pub pages: usize,
-    /// Versions new to this device's picture of the drive: of nodes in the tree, and of
-    /// nodes that left it. Not those it had already (this device's own writes coming back).
+    /// Versions new to this device's picture of the drive, of nodes in the tree. Not those
+    /// it had already (this device's own writes coming back).
     pub live: usize,
+    /// The same, of nodes that left the tree (removed, or deleted for good: those all count,
+    /// this device's own too).
     pub deleted: usize,
     /// Rows the client can't read (not encrypted, another key, not a sync node), with why.
     pub skipped: Vec<Skipped>,

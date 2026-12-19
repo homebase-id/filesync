@@ -52,11 +52,14 @@ pub fn apply(s: AccountTx<'_>, header: &RemoteHeader) -> Result<Applied, StateEr
         && known.removed == header.removed
     {
         // The version kept, and what may be done with the node changed (its sharer turned
-        // its share from reading to editing, or back): kept, and the node planned again.
-        if !header.removed && known.writable != header.writable {
+        // its share from reading to editing, or back): kept, and the node planned again. A
+        // change of theirs, though no new version.
+        let turned = !header.removed && known.writable != header.writable;
+        if turned {
             s.set_writable(row.file_id, header.writable)?;
         }
-        return apply_known(s, &ChangeRef::of(header), header.token.as_ref());
+        let applied = apply_known(s, &ChangeRef::of(header), header.token.as_ref())?;
+        return Ok(if turned { Applied::Live } else { applied });
     }
     // A node is one folder or one file for its life (node schema, Identity and tombstones).
     // Taken as a delete and a create, a change of kind would delete this device's copy on
@@ -136,9 +139,7 @@ pub(crate) fn apply_known(
         if let Some(at) = r.removed_at() {
             s.confirm_removed(r.at(), at)?;
         }
-        return Ok(Applied::Known);
-    }
-    if let (Some(changed_at), Some(parent)) = (r.changed_at, r.parent) {
+    } else if let (Some(changed_at), Some(parent)) = (r.changed_at, r.parent) {
         s.refresh_time(r.file_id, parent, changed_at)?;
     }
     Ok(Applied::Known)
@@ -298,6 +299,13 @@ mod tests {
         assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Known);
         let live = db.read(|s| s.get_mirror(node))?.expect("live");
         assert_eq!(live.changed_at, Some(100), "nothing it decides");
+        // Its sharer turns the share to editing: the version is kept, and it is a change
+        // of theirs all the same (counted so; this device's own writes coming back aren't).
+        header.writable = true;
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Live);
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Known);
+        header.writable = false;
+        assert_eq!(db.write(|s| apply(s.account(), &header))?, Applied::Live);
         // Removed, a new version, and that one read again with the server's time.
         header.version = VersionTag(Uuid::new_v4());
         (header.removed, header.changed_at) = (true, Some(300));

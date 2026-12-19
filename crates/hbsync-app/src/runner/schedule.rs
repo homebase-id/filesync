@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use hbsync_engine::SyncReport;
 use hbsync_engine::policy::{Shown, policy};
 use hbsync_remote::{ErrorClass, Refusal};
 
@@ -231,6 +232,40 @@ pub(crate) enum Synced {
         progressed: bool,
         not_before: Option<Duration>,
     },
+}
+
+impl Synced {
+    /// How the sync of `report` ended.
+    pub(crate) fn of(report: &SyncReport) -> Self {
+        if report.stopped {
+            Synced::Stopped
+        } else if report.unfinished {
+            Synced::Unfinished {
+                progressed: report.ops_done > 0,
+                not_before: report.not_before,
+            }
+        } else {
+            Synced::Done
+        }
+    }
+
+    /// For the log's line of the sync, where it didn't end with nothing left: a sync is cut
+    /// off after its rounds (a first upload takes many syncs) or left with what failed, and
+    /// its line read as one that finished, as if Drive had given up (filesync #590). What is
+    /// left is tried again as [`Schedule::synced`] says: soon after a sync that did
+    /// something, after a growing wait otherwise.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Synced::Done => "",
+            Synced::Stopped => ", stopped before its end",
+            Synced::Unfinished {
+                progressed: true, ..
+            } => ", more to do: it goes on",
+            Synced::Unfinished {
+                progressed: false, ..
+            } => ", work left: tried again later",
+        }
+    }
 }
 
 /// The files a sync tried to read and couldn't (`SyncReport::unread`), against those of the
@@ -479,6 +514,29 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The log's line says how a sync ended where it didn't end with nothing left, as the
+    /// schedule takes it.
+    #[test]
+    fn a_sync_cut_off_says_so() {
+        let ended = |stopped, unfinished, ops_done| {
+            Synced::of(&SyncReport {
+                stopped,
+                unfinished,
+                ops_done,
+                ..SyncReport::default()
+            })
+        };
+        assert_eq!(ended(false, false, 5), Synced::Done);
+        assert_eq!(ended(false, false, 5).word(), "");
+        assert_eq!(ended(false, true, 5).word(), ", more to do: it goes on");
+        assert_eq!(
+            ended(false, true, 0).word(),
+            ", work left: tried again later"
+        );
+        assert_eq!(ended(true, true, 5), Synced::Stopped);
+        assert_eq!(ended(true, true, 5).word(), ", stopped before its end");
+    }
 
     const LOOK: Duration = Duration::from_secs(60);
 

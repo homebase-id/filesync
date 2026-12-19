@@ -23,13 +23,16 @@ Otherwise:
 | logs | `<state>/logs` | `~/Library/Logs/Homebase Filesync` | `<state>\logs` |
 | control socket | `$XDG_RUNTIME_DIR/hbsync`, else `<state>` | same as config | a named pipe |
 
-The daemon's log has a line for every sync, failed ones too (info, about 300 bytes: an idle
-daemon writes one only when something asks for a sync; at most one every 5 min, about 86 kB a
+The daemon's log has a line when a sync starts (info, about 110 bytes: the folder and what
+asked for it; a sync can take hours) and one when it ends, failed ones too (info, about 300 bytes: an idle
+daemon writes them only when something asks for a sync; at most a pair every 5 min, about 118 kB a
 day, while work stays unfinished): the folder, how long it took, what asked for it (a change here
 or on the drive, a walk of the folder, asked, a wake-up, unfinished work, a file to read
 again, …), a start-up's
-catch-up (the folders the journal named, or a full walk and why), what it did (how many files
-it couldn't read, if any; a failure is told on the next line, with its wait), and what the process read and wrote during it and in all (the
+catch-up (the folders the journal named, or a full walk and why), what it did (the drive's
+changes that are new to this computer, its own writes coming back left out; how many files
+it couldn't read, if any; where work is left, that it goes on, is tried again later, or was
+stopped; a failure is told on the next line, with its wait), and what the process read and wrote during it and in all (the
 gap between two lines is what happened between syncs). Those are the OS's counters for the whole
 process (`hbsync_platform::io`), so a folder's line counts what other folders did meanwhile: on
 Linux every read and write call (files, sockets, cache hits), on Windows read and write

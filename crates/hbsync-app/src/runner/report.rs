@@ -354,20 +354,6 @@ pub(crate) fn add_notes(recent: &mut Vec<Note>, added: &mut u64, notes: Vec<Stri
 /// The note for the lines of the ignore rules that aren't valid rules (skipped, matching
 /// nothing, as in Git): one note naming them all (the first few and how many more), with why
 /// the first doesn't parse. `None` if every line is valid.
-/// How a sync ended, for the log's line of it, where that wasn't at its end: a sync is cut
-/// off after its rounds (a first upload takes many syncs) or left with what failed, and its
-/// line read as one that finished, as if Drive had given up (filesync #590). What is left is
-/// tried again by a later sync: at once after one that did something, after a growing wait
-/// otherwise (`Schedule::synced`).
-pub(super) fn ended(report: &SyncReport) -> &'static str {
-    match (report.stopped, report.unfinished, report.ops_done > 0) {
-        (true, ..) => ", stopped before its end",
-        (false, true, true) => ", more to do: it goes on",
-        (false, true, false) => ", work left: tried again later",
-        (false, false, _) => "",
-    }
-}
-
 pub(super) fn rules_note(skipped: &[SkippedRule]) -> Option<String> {
     const SHOWN: usize = 5;
     let first = skipped.first()?;
@@ -512,25 +498,6 @@ mod tests {
     use hbsync_platform::RelPath;
 
     use super::*;
-
-    /// The log's line says how a sync ended where it didn't end by itself with nothing left.
-    #[test]
-    fn a_sync_cut_off_says_so() {
-        let report = |stopped, unfinished, ops_done| SyncReport {
-            stopped,
-            unfinished,
-            ops_done,
-            ..SyncReport::default()
-        };
-        assert_eq!(ended(&report(false, false, 5)), "");
-        assert_eq!(ended(&report(false, false, 0)), "");
-        assert_eq!(ended(&report(false, true, 5)), ", more to do: it goes on");
-        assert_eq!(
-            ended(&report(false, true, 0)),
-            ", work left: tried again later"
-        );
-        assert_eq!(ended(&report(true, true, 5)), ", stopped before its end");
-    }
 
     /// One note for the lines that aren't valid rules: by line, why the first doesn't parse;
     /// none when all are valid.

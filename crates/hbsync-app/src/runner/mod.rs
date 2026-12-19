@@ -1417,17 +1417,7 @@ impl Runner {
             match result {
                 Ok(report) => {
                     started = true;
-                    let outcome = if report.stopped {
-                        Synced::Stopped
-                    } else if report.unfinished {
-                        Synced::Unfinished {
-                            progressed: report.ops_done > 0,
-                            not_before: report.not_before,
-                        }
-                    } else {
-                        Synced::Done
-                    };
-                    schedule.synced(Instant::now(), outcome);
+                    schedule.synced(Instant::now(), Synced::of(&report));
                     if !report.stopped {
                         let (unread, young) = report::unread_since(&report, &mut self.unread);
                         schedule.unread(Instant::now(), unread, young);
@@ -1735,8 +1725,9 @@ impl Runner {
     /// Logs a sync that ended (its `result`), at info, every one: the folder, how long it took,
     /// what asked for it (`why`), a start-up's catch-up, what it did (a failure is told right
     /// after, with its wait), and what the process read and wrote during it and in all (the gap
-    /// between two lines is what happened between syncs). What an idle sync costs, and why it
-    /// ran. About 300 bytes of log a sync.
+    /// between two lines is what happened between syncs), and how it ended where that wasn't
+    /// with nothing left. What an idle sync costs, and why it ran. About 300 bytes of log a
+    /// sync, and about 110 more for the line at its start.
     fn log_sync(
         &self,
         result: &Result<SyncReport, EngineError>,
@@ -1771,7 +1762,7 @@ impl Runner {
             if !r.unread.is_empty() {
                 let _ = write!(line, ", can't be read {}", r.unread.len());
             }
-            line.push_str(report::ended(r));
+            line.push_str(Synced::of(r).word());
         }
         if let (Some(before), Some(after)) = (io_before, hbsync_platform::io::counted()) {
             let _ = write!(
