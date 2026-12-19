@@ -625,7 +625,12 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   on this device: a restore from Recently deleted downloads them again.
 - **Fingerprint guard.** Before deleting, overwriting or moving a local item, the executor
   checks that the local fingerprint still equals the one the plan was made from. On mismatch
-  the operation is skipped and the node is re-planned.
+  the operation is skipped and the node is re-planned. A download that would replace a file
+  here is also held to what a delete is, in every folder: the file must be the version its
+  base records, or hold the drive's bytes already; anything else stops the download before a
+  byte is fetched, for the next plan (whether a file changed here since it synced is
+  otherwise the planner's judgement alone). Simulator: every property's check that no
+  download replaces what wasn't synced.
 - **Version guard.** Remote updates, moves and deletes carry the base `VersionTag`. A mismatch
   means the remote changed: the operation is dropped and the node is re-planned with the newer
   remote state. Homebase's delete takes the VersionTag too (odin-core PR #1931, verified in

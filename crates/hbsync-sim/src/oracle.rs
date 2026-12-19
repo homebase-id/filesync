@@ -95,6 +95,10 @@ pub(crate) struct Ledger {
     /// The first item a client unlinked that wasn't the version its base records (sync
     /// semantics §7: a delete is checked, then final), junk aside.
     deleted_unverified: Option<String>,
+    /// The first file a client's download replaced that wasn't the version its base records
+    /// nor held the drive's bytes already (sync semantics §7, the fingerprint guard): the
+    /// executor leaves such a download, and no plan is to ask for one.
+    replaced_unverified: Option<String>,
     /// Items a client unlinked whose delete's commit a crash lost, each as its base had it: the
     /// known limit of a delete without a write-ahead record (sync semantics §8a). Its next plan
     /// reads the item as deleted there; where the drive has it so (a restore since, a folder's
@@ -137,6 +141,12 @@ impl Ledger {
     /// A client unlinked an item that may not be the version its base records: `what`, if so.
     pub(crate) fn deleted_unverified(&mut self, what: impl FnOnce() -> Option<String>) {
         first(&mut self.deleted_unverified, what);
+    }
+
+    /// A client's download replaced a file that may be the only copy of what it held: `what`,
+    /// if so.
+    pub(crate) fn replaced_unverified(&mut self, what: impl FnOnce() -> Option<String>) {
+        first(&mut self.replaced_unverified, what);
     }
 
     /// Client `c` unlinked `node`, as its base had it (`seen`), and a crash lost the commit:
@@ -418,6 +428,9 @@ impl Sim {
         }
         if let Some(what) = &ledger.deleted_unverified {
             return Err(format!("deleted what wasn't checked: {what}"));
+        }
+        if let Some(what) = &ledger.replaced_unverified {
+            return Err(format!("a download replaced what wasn't synced: {what}"));
         }
         // An item being deleted is aside for a step, or till the next sync's recovery: never
         // once the clients settled.
