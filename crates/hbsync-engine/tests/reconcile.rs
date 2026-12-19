@@ -4903,11 +4903,19 @@ fn read_only_one_left_out_for_its_name_makes_no_conflict_copy_meanwhile() {
 /// The same of a file in a folder left out for its name: no copy of it either, and nothing
 /// told of one. And where the drive moved the file out of that folder besides, its copy
 /// would be made in the folder left out: the file waits as it is here, and says so.
+/// Whichever of the file and its copy is met first (filesync #627: the folder's items are
+/// walked folder by folder, those of one folder by id, and the copy met first told of a copy
+/// that waits where none is made; a file's id is made in time order and its copy's is a
+/// hash, so about 1 copy in 160 is below its file).
 #[test]
 fn read_only_a_folder_left_out_for_its_name_makes_no_conflict_copy_in_it() {
-    let [c, x, f, e] = ids(4)[..] else {
-        unreachable!()
-    };
+    let low = [1, 2, 3, 4].map(|n| NodeId(Uuid::from_u128(n)));
+    let high = [4, 3, 2, 1].map(|n| NodeId(Uuid::from_u128(u128::MAX - n)));
+    a_folder_left_out_makes_no_conflict_copy_in_it(low, "the copy's id above the file's");
+    a_folder_left_out_makes_no_conflict_copy_in_it(high, "the copy's id below the file's");
+}
+
+fn a_folder_left_out_makes_no_conflict_copy_in_it([c, x, f, e]: [NodeId; 4], order: &str) {
     let world = |moved_out: bool| {
         let mut w = read_only();
         w.synced(c, file(ROOT, "taken", "c"))
@@ -4922,25 +4930,56 @@ fn read_only_a_folder_left_out_for_its_name_makes_no_conflict_copy_in_it() {
         w
     };
     let plan = world(false).plan();
-    assert!(!plan.writes_drive(), "{:?}", plan.ops);
-    assert!(plan.ops.is_empty(), "{:?}", plan.ops);
-    assert_eq!(plan.conflicts, [Conflict::NameTaken { node: x }]);
-    assert!(plan.deferred.contains(&f));
+    assert!(!plan.writes_drive(), "{order}: {:?}", plan.ops);
+    assert!(plan.ops.is_empty(), "{order}: {:?}", plan.ops);
+    assert_eq!(plan.conflicts, [Conflict::NameTaken { node: x }], "{order}");
+    assert!(plan.deferred.contains(&f), "{order}");
 
     let plan = world(true).plan();
-    assert!(!plan.writes_drive(), "{:?}", plan.ops);
-    assert!(plan.ops.is_empty(), "{:?}", plan.ops);
+    assert!(!plan.writes_drive(), "{order}: {:?}", plan.ops);
+    assert!(plan.ops.is_empty(), "{order}: {:?}", plan.ops);
+    let told = |c: Conflict| plan.conflicts.contains(&c);
     assert!(
-        plan.conflicts.contains(&Conflict::NameTaken { node: x }),
-        "{:?}",
+        told(Conflict::NameTaken { node: x }),
+        "{order}: {:?}",
         plan.conflicts
     );
     assert!(
-        plan.conflicts.contains(&Conflict::CopyWaits { node: f }),
-        "{:?}",
+        told(Conflict::CopyWaits { node: f }),
+        "{order}: {:?}",
         plan.conflicts
     );
-    assert!(plan.deferred.contains(&f));
+    assert!(plan.deferred.contains(&f), "{order}");
+}
+
+/// Nor where the drive moved the file to another folder of the one left out: its copy would
+/// be made in the folder it is in here, the file is planned into the other, and which is met
+/// first goes by those two folders' ids (every other time, so). Both are left out with the
+/// folder, and nothing is told of a copy (filesync #627).
+#[test]
+fn read_only_a_file_moved_within_a_folder_left_out_tells_nothing_of_a_copy() {
+    let [c, x, f, lower, higher] = ids(5)[..] else {
+        unreachable!()
+    };
+    for (here, there, order) in [
+        (lower, higher, "the copy's folder first"),
+        (higher, lower, "the file's folder first"),
+    ] {
+        let mut w = read_only();
+        w.synced(c, file(ROOT, "taken", "c"))
+            .synced(x, folder(ROOT, "x"))
+            .synced(here, folder(x, "here"))
+            .synced(there, folder(x, "there"))
+            .synced(f, file(here, "a.txt", "a"));
+        editing(&mut w);
+        w.local(f, Some(file(here, "a.txt", "mine")))
+            .remote(x, Some(folder(ROOT, "taken")))
+            .remote(f, Some(file(there, "a.txt", "theirs")));
+        let plan = w.plan();
+        assert!(plan.ops.is_empty(), "{order}: {:?}", plan.ops);
+        assert_eq!(plan.conflicts, [Conflict::NameTaken { node: x }], "{order}");
+        assert!(plan.deferred.contains(&f), "{order}");
+    }
 }
 
 /// The copy's own name taken where it was to be made, and the file left out: nothing is told
