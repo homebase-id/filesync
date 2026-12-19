@@ -6053,6 +6053,53 @@ fn a_shares_delete_takes_nothing_with_an_item_only_recently_deleted_holds() -> R
     Ok(())
 }
 
+/// Nor one that a folder's removal on the drive took along, though its own row is live and as
+/// it is here: the plan's tree is without it, and moves it out.
+#[test]
+fn a_shares_delete_takes_nothing_with_an_item_a_removal_took_along() -> R {
+    let mut h = Harness::new()?;
+    let (new, delete, _out) = a_shares_delete(&mut h, b"as the drive had it")?;
+    // Its folder on the drive, removed after the file was written.
+    let gone = NodeId::new();
+    let folder = mirror_row(
+        gone,
+        NodeId::ROOT,
+        NodeKind::Folder,
+        "gone",
+        h.content(b""),
+        Some(1),
+    );
+    let file = h.content(b"as the drive had it");
+    let row = mirror_row(new, gone, NodeKind::File, "new", file, Some(1));
+    h.db.write(|s| {
+        s.account().move_to_removed(&hbsync_state::RemovedRow {
+            row: folder,
+            removed_at: Some(100),
+        })?;
+        s.account().put_mirror(&row)
+    })?;
+    let report = h.run(vec![delete])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    let why = format!("{:?}", report.skipped);
+    assert!(why.contains("took it along"), "{why}");
+    assert_eq!(fs::read(h.at("d/new")?)?, b"as the drive had it");
+    Ok(())
+}
+
+/// Nor one whose base is of another kind, whatever the drive has: the plan always moves that
+/// out.
+#[test]
+fn a_shares_delete_takes_nothing_with_an_item_whose_base_is_of_another_kind() -> R {
+    let mut h = Harness::new()?;
+    let (new, delete, _out) = a_shares_delete(&mut h, b"as the drive has it")?;
+    h.mirror(new, "new", some_version(), b"as the drive has it")?;
+    h.synced_as(new, NodeState::folder(NodeId::ROOT, "new"))?;
+    let report = h.run(vec![delete])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert!(h.at("d/new")?.exists());
+    Ok(())
+}
+
 /// Whatever its plan lists, a share's delete takes nothing where an item in it is neither
 /// synced nor on the drive as it is here (#542: only the plan stood between a fault of the
 /// planner's and such a file): one made here and never sent, the drive without it.

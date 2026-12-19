@@ -157,30 +157,40 @@ pub(super) fn unsynced<'a>(
 
 /// [`unsynced`], for a folder another identity shares (§13), whose plan also lets go of what
 /// the drive holds: the first of `rows` that is neither the version its base records nor an
-/// item the drive holds as it is here (its node live there, of the same kind; a file, of the
-/// same bytes). What the planner takes for no loss in going back to the drive's state
-/// (`loses_here`), asked of the state DB; it moves the rest out first, an item whose node is
-/// in Recently deleted too, so none of that is a delete's to take. (A live row that a
-/// folder's removal took along passes here, where the planner's tree is without it: its
-/// bytes are on the drive.) A file not hashed is never one the drive is known to hold. One
-/// read more for each item that isn't its base's version.
+/// item the drive holds as it is here, with why it is neither. Held so: its node is live on
+/// the drive in this folder's part of it (not taken along by a folder's removal), of the
+/// same kind and, a file, of the same bytes; never one whose base is of another kind, nor a
+/// file not hashed. What the planner takes for no loss in going back to the drive's state
+/// (`loses_here`), asked of the state DB: it moves the rest out first, so none of that is a
+/// delete's to take. A few reads more for each item that isn't its base's version.
 pub(super) fn unsynced_nor_held<'a>(
     s: &ReadTx<'_>,
     rows: &'a [LocalRow],
-) -> Result<Option<(&'a LocalRow, &'static str)>, StateError> {
+    scope: &crate::scope::Scope,
+) -> Result<Option<(&'a LocalRow, String)>, StateError> {
     for r in rows {
-        let Some(found) = unsynced(s, std::slice::from_ref(r))? else {
+        let Some((_, why)) = unsynced(s, std::slice::from_ref(r))? else {
             continue;
         };
-        let held = s.get_mirror(r.node)?.is_some_and(|drives| {
-            drives.kind == r.kind
-                && match r.kind {
-                    NodeKind::Folder => true,
-                    NodeKind::File => r.hash.is_some() && drives.file.map(|f| f.hash) == r.hash,
+        let not_held = if s.get_base(r.node)?.is_some_and(|b| b.state.kind != r.kind) {
+            Some("its base is of another kind")
+        } else if r.kind == NodeKind::File && r.hash.is_none() {
+            Some("what the drive has can't be told from it")
+        } else {
+            match s.get_mirror(r.node)? {
+                None => Some("the drive doesn't have it"),
+                Some(drives) if drives.kind != r.kind => Some("the drive has it as another kind"),
+                Some(drives) if drives.file.map(|f| f.hash) != r.hash => {
+                    Some("the drive has other bytes")
                 }
-        });
-        if !held {
-            return Ok(Some(found));
+                Some(_) if view::gone_on_drive(s, r.node, scope)? => {
+                    Some("a folder's removal on the drive took it along")
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some(not_held) = not_held {
+            return Ok(Some((r, format!("{why}, and {not_held}"))));
         }
     }
     Ok(None)

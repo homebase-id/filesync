@@ -591,7 +591,7 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   base, or a file whose bytes here aren't its base's, stops the delete before anything moves,
   for the next plan (in a folder another identity shares, §13, whose plan also lets go of what
   the drive holds, an item goes too that the drive holds as it is here, and nothing else: what
-  is in Recently deleted moves out first). A file is checked by its size and mtime and, where ids are
+  is in Recently deleted, or was taken along by a folder's removal there, moves out first). A file is checked by its size and mtime and, where ids are
   stable, its id (its ctime moved with the rename), and also by its hash where those can't prove
   its bytes: a volume whose mtimes are coarse or whose ids aren't stable (FAT, exFAT, HFS+, ext2
   and ext3, a network or FUSE volume; probed once per folder). A folder is first looked at where
