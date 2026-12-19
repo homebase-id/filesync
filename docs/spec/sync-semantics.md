@@ -934,6 +934,12 @@ expected fingerprint is treated as done.
     more, it goes with its folder, and comes back as the drive has it once the folder
     reads. (On an identity's own drive:
     read-only, a change here moves out instead, §13.)
+    But a folder in Recently deleted that something live in it brings back (§6.3)
+    comes back where this device has it, not where the drive had it last (another client
+    may have moved it before it was removed): waiting so, it stays in the folder it is in
+    here, and that folder stays for it, with each folder above it that is gone on the
+    drive too, until the folder reads (filesync #626; read-only, nothing is brought
+    back, §13).
   - Edited on both sides, what waits so makes no conflict copy meanwhile (§6.3): it
     stays as it is here, its edit in it, nothing sent for it, and a folder gone there
     isn't made again there for the copy. The two edits are told apart once its folder
