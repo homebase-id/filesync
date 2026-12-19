@@ -46,6 +46,17 @@ pub enum SyncedKind {
 }
 
 impl SyncedKind {
+    /// Every kind ([`tests::every_kind_is_listed`] fails to build when one is added: list it
+    /// here too).
+    pub const ALL: [SyncedKind; 6] = [
+        SyncedKind::Uploaded,
+        SyncedKind::Downloaded,
+        SyncedKind::MovedRemotely,
+        SyncedKind::MovedLocally,
+        SyncedKind::DeletedRemotely,
+        SyncedKind::DeletedLocally,
+    ];
+
     /// The item is gone from where it was (here or on Homebase).
     pub fn removes(self) -> bool {
         matches!(
@@ -104,5 +115,30 @@ impl Deleted {
     /// [`removal_time`]: an open one is the newest.
     pub fn time(&self) -> i64 {
         removal_time(self.removed_at_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`SyncedKind::ALL`] lists every kind: a new one doesn't build here until it is
+    /// matched, which is the moment to list it.
+    #[test]
+    fn every_kind_is_listed() {
+        for kind in SyncedKind::ALL {
+            match kind {
+                SyncedKind::Uploaded
+                | SyncedKind::Downloaded
+                | SyncedKind::MovedRemotely
+                | SyncedKind::MovedLocally
+                | SyncedKind::DeletedRemotely
+                | SyncedKind::DeletedLocally => {}
+            }
+        }
+        let mut all = SyncedKind::ALL.to_vec();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), SyncedKind::ALL.len());
     }
 }
