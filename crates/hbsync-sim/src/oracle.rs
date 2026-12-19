@@ -448,6 +448,17 @@ impl Sim {
         for n in &taken {
             server.remove(*n);
         }
+        // The folders in Recently deleted that something the plan reads on the drive is in,
+        // through such folders: those a live child keeps (§6.3).
+        let mut brought_back: BTreeSet<NodeId> = BTreeSet::new();
+        for (_, live) in server.iter() {
+            let mut at = live.parent;
+            while let Some(gone) = self.server.removed.get(&at)
+                && brought_back.insert(at)
+            {
+                at = gone.state.parent;
+            }
+        }
         let mut kept_here: BTreeSet<u64> = BTreeSet::new();
         // Items the drive refuses as they are (with the name it refuses), with what is in them.
         let mut refused_here: BTreeSet<NodeId> = BTreeSet::new();
@@ -591,6 +602,26 @@ impl Sim {
                     !b.same_place(here) && server.get(n).is_none_or(|d| d.same_place(b))
                 })
             };
+            // Whether `n`, set aside, is a folder the engine brings back where this client has
+            // it: one in Recently deleted that waits there (`waiting`) and that a node the plan
+            // reads on the drive is in (`brought_back`: live, and not taken along by a
+            // removal, which reads as deleted and brings nothing back). `known_state` takes
+            // the item here before the row in Recently deleted, so it comes back in the
+            // folder it is in here, whatever folder the drive had it in last (a newer client
+            // moved it before it was removed: filesync #626). And a folder gone there that
+            // such a one keeps here (`held_back`, below): the engine brings each back in
+            // turn, up to one that waits.
+            // Not for a read-only client or a member (nothing is brought back there, §13;
+            // none is in a property that moves nodes into a folder no client reads). Nor
+            // followed: a folder this client knows by its base alone; and `brought_back`
+            // goes by the drive alone, above the first folder by its last place there, a
+            // client's filter and scope not asked, nor that what it is in is a folder.
+            let mut held_back: BTreeSet<NodeId> = BTreeSet::new();
+            let brings_back = !client.read_only && !client.member;
+            let back_here = |held_back: &BTreeSet<NodeId>, n: NodeId| {
+                let waits_there = waiting.contains(&n) && brought_back.contains(&n);
+                brings_back && (waits_there || held_back.contains(&n))
+            };
             let mut kept: BTreeSet<NodeId> = BTreeSet::new();
             let mut orphan_out: BTreeSet<NodeId> = BTreeSet::new();
             let reaches = |aside: &BTreeSet<NodeId>, kept: &BTreeSet<NodeId>, mut at: NodeId| {
@@ -668,16 +699,28 @@ impl Sim {
                         Some(_) => reaches(&aside, &kept, here.parent),
                         // Gone there (or never there): kept where it changed or moved here
                         // (an edit or a move wins over a delete, §4), or holds what waits that
-                        // the merge places in it (a live child keeps its folder, §6.3).
+                        // stays in it (a live child keeps its folder, §6.3): what the merge
+                        // places in it, or a folder brought back in it (`back_here`).
                         None => {
                             let moved = (client.base.get(*k)).is_some_and(|b| !b.same_place(here));
-                            let holds = (client.local.children(*k))
-                                .any(|c| aside.contains(&c) && placed_here(c));
+                            let holds = (client.local.children(*k)).any(|c| {
+                                aside.contains(&c) && (placed_here(c) || back_here(&held_back, c))
+                            });
                             (changed(*k) || moved || holds) && reaches(&aside, &kept, here.parent)
                         }
                     })
                     .map(|(k, _)| k)
                     .collect();
+                // Of those, the folders gone there that a folder brought back keeps here: each
+                // keeps the one it is in here in turn.
+                let back: Vec<NodeId> = (joins.iter().copied())
+                    .filter(|k| !synced.contains(*k))
+                    .filter(|k| {
+                        (client.local.children(*k))
+                            .any(|c| aside.contains(&c) && back_here(&held_back, c))
+                    })
+                    .collect();
+                held_back.extend(back);
                 for k in joins {
                     aside.insert(k);
                     kept.remove(&k);
