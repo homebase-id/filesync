@@ -52,7 +52,9 @@ missing: a tag is never signed by halves. It signs with `packaging/conveyor-sign
 (the production channel, Apple and Azure). `sign-dmg` signs, notarizes and
 staples the disk images on a Mac, then checks them and the app inside as Gatekeeper does;
 on a tag `test-msix` runs `signtool verify` on every Windows package and installs and starts
-each signed MSIX (Intel and ARM) on a fresh runner without trusting any certificate first. Installs of the
+each signed MSIX (Intel and ARM) on a fresh runner without trusting any certificate first; it
+also runs `hbsync.exe` as the pages say to (a copy outside the package) and verifies that
+copy's own signature. Installs of the
 self-signed v0.1.0-rc.1 can't update to signed ones (another publisher): they are reinstalled
 once.
 
