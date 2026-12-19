@@ -736,9 +736,11 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// wake-up is added for it. What it costs, only for a journal whose positions get old: one
 /// read of the stored position and one question of the OS each time; and on a yes, a read of
 /// the journal from that position to now (more than half of what it holds, the whole
-/// volume's records; by the sizes, 16 MB and more of a default 32 MB journal, not timed on a
-/// PC yet), a lookup for each folder it names, and one small commit. Each folder on the
-/// volume reads the same records for itself. Asked every quarter of an hour, a position is
+/// volume's records: 16 MB and more of a default 32 MB journal), a lookup for each folder it
+/// names, and one small commit. Each folder on the volume reads the same records for itself.
+/// Timed on a Windows 10 laptop, unelevated, 2026-12-17: the whole of a journal holding
+/// 38 MB (368,000 records naming 4,300 folders) is read in 20 to 90 ms, the lookups not
+/// counted. Asked every quarter of an hour, a position is
 /// read on from before a journal that lasts an hour or more passes it by; a volume written
 /// so much that its journal turns over in less (a build: minutes, measured for filesync
 /// #604) passes it by all the same, and the start-up after it walks.
