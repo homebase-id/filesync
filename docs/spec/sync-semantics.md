@@ -590,9 +590,7 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   bases go in the commit after. Only what is synced here goes: an item the plan lists with no
   base, or a file whose bytes here aren't its base's, stops the delete before anything moves,
   for the next plan (not in a read-only folder, §13, whose plan also lets go of what the drive
-  holds). A download that would replace a file here is held to the same, in every folder: it
-  replaces only the version its base records, or a file that holds the drive's bytes already;
-  anything else stops it before a byte is fetched, for the next plan. A file is checked by its size and mtime and, where ids are
+  holds). A file is checked by its size and mtime and, where ids are
   stable, its id (its ctime moved with the rename), and also by its hash where those can't prove
   its bytes: a volume whose mtimes are coarse or whose ids aren't stable (FAT, exFAT, HFS+, ext2
   and ext3, a network or FUSE volume; probed once per folder). A folder is first looked at where
@@ -627,7 +625,12 @@ The merged tree is checked after the per-node merge. Fixes are expressed as extr
   on this device: a restore from Recently deleted downloads them again.
 - **Fingerprint guard.** Before deleting, overwriting or moving a local item, the executor
   checks that the local fingerprint still equals the one the plan was made from. On mismatch
-  the operation is skipped and the node is re-planned.
+  the operation is skipped and the node is re-planned. A download that would replace a file
+  here is also held to what a delete is, in every folder: the file must be the version its
+  base records, or hold the drive's bytes already; anything else stops the download before a
+  byte is fetched, for the next plan (whether a file changed here since it synced is
+  otherwise the planner's judgement alone). Simulator: every property's check that no
+  download replaces what wasn't synced.
 - **Version guard.** Remote updates, moves and deletes carry the base `VersionTag`. A mismatch
   means the remote changed: the operation is dropped and the node is re-planned with the newer
   remote state. Homebase's delete takes the VersionTag too (odin-core PR #1931, verified in

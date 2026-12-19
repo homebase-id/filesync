@@ -159,19 +159,14 @@ impl Executor<'_> {
         {
             return Err(rescan(&mut self.report, &row.path));
         }
-        // Whatever the plan says, a download replaces only the version its base records, or
-        // a file that holds the drive's bytes already: one with no base, or changed since, is
-        // the only copy of something, and whether it changed here is the planner's judgement
-        // alone (what a delete here is held to, §7; filesync #541). For the next plan; a file
-        // not hashed is read again first (§6.3).
+        // Whatever the plan says (filesync #541): what a delete here is held to (§7), but for
+        // a file that holds the drive's bytes already. For the next plan.
         if let Some(row) = &current
             && row.hash != Some(expected)
-            && let Some((_, why)) = self
-                .db
-                .read(|s| super::delete::unsynced(s, std::slice::from_ref(row)))?
+            && let Some(why) = not_as_synced(base.as_ref(), row)
         {
             tracing::warn!("{}: not replaced by the drive's version: {why}", row.path);
-            if row.hash.is_none() && !row.send_hash {
+            if unhashed(row) {
                 (self.report.rescan).push(row.path.parent().unwrap_or_default());
             }
             let why = format!("{} isn't synced ({why})", row.path);

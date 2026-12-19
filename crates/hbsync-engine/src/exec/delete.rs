@@ -137,22 +137,33 @@ pub(super) fn unsynced<'a>(
     rows: &'a [LocalRow],
 ) -> Result<Option<(&'a LocalRow, &'static str)>, StateError> {
     for r in rows {
-        let why = match (s.get_base(r.node)?, r.kind, r.hash) {
-            (None, ..) => "never synced",
-            (Some(b), ..) if b.state.kind != r.kind => "changed since it synced",
-            (Some(_), NodeKind::Folder, _) => continue,
-            (Some(_), NodeKind::File, None) => "not hashed yet",
-            (Some(b), NodeKind::File, Some(hash)) => {
-                let synced_as = b.local_hash.or(b.state.content.map(|c| c.hash));
-                if synced_as == Some(hash) {
-                    continue;
-                }
-                "changed since it synced"
-            }
-        };
-        return Ok(Some((r, why)));
+        if let Some(why) = not_as_synced(s.get_base(r.node)?.as_ref(), r) {
+            return Ok(Some((r, why)));
+        }
     }
     Ok(None)
+}
+
+/// Why the item of `row` isn't the version its `base` records, if it isn't ([`unsynced`]).
+pub(super) fn not_as_synced(base: Option<&BaseRow>, row: &LocalRow) -> Option<&'static str> {
+    Some(match (base, row.kind, row.hash) {
+        (None, ..) => "never synced",
+        (Some(b), ..) if b.state.kind != row.kind => "changed since it synced",
+        (Some(_), NodeKind::Folder, _) => return None,
+        (Some(_), NodeKind::File, None) => "not hashed yet",
+        (Some(b), NodeKind::File, Some(hash)) => {
+            let synced_as = b.local_hash.or(b.state.content.map(|c| c.hash));
+            if synced_as == Some(hash) {
+                return None;
+            }
+            "changed since it synced"
+        }
+    })
+}
+
+/// A file whose bytes a scan is still to hash (§6.3): not a new one, hashed as it is sent.
+pub(super) fn unhashed(row: &LocalRow) -> bool {
+    row.kind == NodeKind::File && row.hash.is_none() && !row.send_hash
 }
 
 /// How a check looks at an item.

@@ -5946,11 +5946,6 @@ fn a_download_over(
     Ok((b, download))
 }
 
-/// Whether `report` skipped its one operation as over an item that isn't synced.
-fn left_as_unsynced(report: &ExecReport) -> bool {
-    matches!(&report.skipped[..], [(_, Skip::Stale(why))] if why.contains("isn't synced"))
-}
-
 /// A download replaces the file here where that holds the version its base records.
 #[test]
 fn a_download_replaces_the_version_that_synced() -> R {
@@ -5970,7 +5965,7 @@ fn a_download_planned_over_an_edit_replaces_nothing() -> R {
     let mut h = Harness::new()?;
     let (_, download) = a_download_over(&mut h, b"edited here", true)?;
     let report = h.run(vec![download])?;
-    assert!(left_as_unsynced(&report), "{report:?}");
+    assert!(skipped_as_unsynced(&report), "{report:?}");
     assert_eq!(fs::read(h.at("b")?)?, b"edited here");
     Ok(())
 }
@@ -5981,7 +5976,7 @@ fn a_download_planned_over_an_item_never_synced_replaces_nothing() -> R {
     let mut h = Harness::new()?;
     let (_, download) = a_download_over(&mut h, b"only here", false)?;
     let report = h.run(vec![download])?;
-    assert!(left_as_unsynced(&report), "{report:?}");
+    assert!(skipped_as_unsynced(&report), "{report:?}");
     assert_eq!(fs::read(h.at("b")?)?, b"only here");
     Ok(())
 }
@@ -5996,7 +5991,7 @@ fn a_download_planned_over_a_file_not_hashed_replaces_nothing() -> R {
         s.folder().put_local(&LocalRow { hash: None, ..row })
     })?;
     let report = h.run(vec![download])?;
-    assert!(left_as_unsynced(&report), "{report:?}");
+    assert!(skipped_as_unsynced(&report), "{report:?}");
     assert_eq!(fs::read(h.at("b")?)?, b"B0");
     assert_eq!(report.rescan, [RelPath::root()], "hashed by a scan");
     Ok(())

@@ -1901,17 +1901,21 @@ impl Sim {
                 if replace != client.local.contains(node) || !unchanged(client, node) {
                     return Skip;
                 }
-                // A download replaces only the version its base records, or a file that
-                // holds the drive's bytes already (the executor's `prepare_download`,
-                // filesync #541): anything else is left, for the next plan.
+                // What it replaces must be the version its base records, or hold the
+                // drive's bytes already ([`Ledger::replaced_unverified`]): the executor
+                // leaves anything else (`prepare_download`, filesync #541), and no plan is
+                // to ask it to.
                 if replace {
                     let here = client.local.get(node).and_then(|l| l.content);
                     let synced =
                         (client.base.get(node)).is_some_and(|b| same_bytes(b.content, here));
                     if !synced && !same_bytes(here, content) {
-                        return Skip;
+                        let name = client.name.clone();
+                        self.ledger
+                            .replaced_unverified(|| Some(format!("{name}: {node:?}")));
                     }
                 }
+                let client = &mut self.clients[c];
                 if !client.local.exists(parent)
                     || client.local.contains(node) && client.local.would_cycle(node, parent)
                     || !park_occupant(client, parent, &name, Some(node))
