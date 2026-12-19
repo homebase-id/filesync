@@ -3,6 +3,7 @@
 //! Desktop gets a folder of its own in Desktops on the drive, named as the user says, or joins
 //! one there (this computer's from before).
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
@@ -15,6 +16,85 @@ use super::*;
 /// Counting a folder's files stops after this many entries; the page's counting, after this long.
 const COUNT_AT_MOST: usize = 200_000;
 const COUNT_FOR: Duration = Duration::from_secs(2);
+
+/// A count that isn't back this long after the page's time for counting is up is left out of
+/// the page (it stops within an entry, or a folder opened, of that time, unless the folder
+/// itself doesn't answer).
+const COUNT_LATE: Duration = Duration::from_millis(250);
+
+/// Where the user's own folders are.
+#[derive(Clone)]
+pub(super) enum OwnFolders {
+    /// Where the OS keeps them.
+    Os,
+    /// Below this folder, by their names: a test's.
+    #[cfg(test)]
+    Under(PathBuf),
+}
+
+impl OwnFolders {
+    /// Where `own` is ([`setup::role_folder`], [`setup::desktop_folder`]).
+    fn folder(&self, own: Own) -> hbsync_app::Result<PathBuf> {
+        match (self, own) {
+            (OwnFolders::Os, Own::Role(role)) => setup::role_folder(role),
+            (OwnFolders::Os, Own::Desktop) => setup::desktop_folder(),
+            #[cfg(test)]
+            (OwnFolders::Under(dir), own) => Ok(dir.join(own.name())),
+        }
+    }
+}
+
+/// Counting what folders hold, off the page's thread: a folder may not answer (macOS guards
+/// parts of Pictures, Music and Movies, and an `open` there can wait for good, filesync
+/// #613), and the page isn't to wait on its count. The folders whose count
+/// is still under way: one that doesn't come back is not started again at every page (its
+/// thread stays in that `open`).
+#[derive(Clone, Default)]
+pub(super) struct Counting(Arc<Mutex<HashSet<PathBuf>>>);
+
+impl Counting {
+    /// How much `path` holds, in words, as `count` ([`size`]) counts it until `until` at
+    /// most; nothing where the count isn't back by then, an earlier one of it is still under
+    /// way, or the page's time is up already.
+    fn size_by(
+        &self,
+        path: &Path,
+        until: Instant,
+        count: impl FnOnce(&Path, Instant) -> String + Send + 'static,
+    ) -> String {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || !lock(&self.0).insert(path.to_path_buf()) {
+            return String::new();
+        }
+        let (counted, done) = mpsc::channel();
+        let (under_way, folder) = (self.clone(), path.to_path_buf());
+        let started = std::thread::Builder::new()
+            .name("hbsync-tray-count".into())
+            .spawn(move || {
+                // Out of the set however the count ends (a panic too): else the folder
+                // would never be counted again.
+                let folder = Ended(under_way, folder);
+                let size = count(&folder.1, until);
+                drop(folder);
+                // (Nobody waits any more for one that came late.)
+                let _ = counted.send(size);
+            });
+        if started.is_err() {
+            lock(&self.0).remove(path);
+            return String::new();
+        }
+        done.recv_timeout(left + COUNT_LATE).unwrap_or_default()
+    }
+}
+
+/// A count under way that ended: its folder is counted again by a later page.
+struct Ended(Counting, PathBuf);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        lock(&self.0.0).remove(&self.1);
+    }
+}
 
 /// Whether macOS asks before an app reads the folder: not read before the user chose it.
 fn asks_first(own: Own) -> bool {
@@ -51,7 +131,7 @@ impl Server {
                         Some(root.folder.clone()),
                         self.button("folders/remove", Own::Role(role), "", "Stop syncing", true),
                     ),
-                    None => match setup::role_folder(role) {
+                    None => match self.own.folder(Own::Role(role)) {
                         Err(e) => (None, small(&e.to_string())),
                         Ok(path) => {
                             let root = Root::role(identity, &path, role);
@@ -67,7 +147,7 @@ impl Server {
                     },
                 };
                 let place = path.as_deref().map_or(String::new(), |p| {
-                    place(p, synced.is_some(), Own::Role(role), count_until)
+                    self.place(p, synced.is_some(), Own::Role(role), count_until)
                 });
                 let note = match role {
                     Role::Downloads => {
@@ -119,7 +199,7 @@ impl Server {
                 let stop = self.button("folders/remove", Own::Desktop, "", "Stop syncing", true);
                 (Some(root.folder.clone()), format!("{rename}{stop}"))
             }
-            None => match setup::desktop_folder() {
+            None => match self.own.folder(Own::Desktop) {
                 Err(e) => (None, small(&e.to_string())),
                 Ok(path) => {
                     let action = self.desktop_to_add(config, identity, &path, home);
@@ -128,7 +208,7 @@ impl Server {
             },
         };
         let place = path.as_deref().map_or(String::new(), |p| {
-            place(p, synced.is_some(), Own::Desktop, count_until)
+            self.place(p, synced.is_some(), Own::Desktop, count_until)
         });
         format!(
             "<li><strong>Desktop</strong>{}<br>{place}<p class=small>Each computer's Desktop has \
@@ -207,7 +287,7 @@ impl Server {
             }
             (Own::Desktop, true) => self.add_desktop(config, identity, form),
             (Own::Role(role), true) => {
-                let folder = setup::role_folder(role)?;
+                let folder = self.own.folder(Own::Role(role))?;
                 // Read here, now: macOS asks for access to a protected folder (Documents,
                 // Downloads) while the user is at this page, not later out of the blue.
                 std::fs::read_dir(&folder)?;
@@ -229,7 +309,7 @@ impl Server {
         identity: &Identity,
         form: &HashMap<String, String>,
     ) -> hbsync_app::Result<String> {
-        let folder = setup::desktop_folder()?;
+        let folder = self.own.folder(Own::Desktop)?;
         // Read here, now: macOS asks for access to the Desktop while the user is at this page.
         std::fs::read_dir(&folder)?;
         let join = form.get("join").filter(|j| *j != "new");
@@ -355,18 +435,20 @@ fn name_field(value: &str, required: bool) -> String {
     )
 }
 
-/// The folder at `path` and, once it may be read (synced, or not one macOS asks about), how
-/// much it holds.
-fn place(path: &Path, synced: bool, own: Own, until: Instant) -> String {
-    let size = if !synced && asks_first(own) {
-        String::new()
-    } else {
-        size(path, until)
-    };
-    format!(
-        "<code>{}</code> {size}",
-        escape(&path.display().to_string())
-    )
+impl Server {
+    /// The folder at `path` and, once it may be read (synced, or not one macOS asks about),
+    /// how much it holds, where that is known in the page's time ([`Counting`]).
+    fn place(&self, path: &Path, synced: bool, own: Own, until: Instant) -> String {
+        let size = if !synced && asks_first(own) {
+            String::new()
+        } else {
+            self.counting.size_by(path, until, size)
+        };
+        format!(
+            "<code>{}</code> {size}",
+            escape(&path.display().to_string())
+        )
+    }
 }
 
 /// Said beside a folder that syncs.
@@ -386,19 +468,27 @@ fn small(text: &str) -> String {
 /// stopped early.
 fn size(path: &Path, until: Instant) -> String {
     let (mut files, mut bytes, mut seen) = (0u64, 0u64, 0usize);
+    let more_than = |files, bytes| {
+        format!(
+            "<span class=small>more than {} files, {}</span>",
+            words::count(files),
+            words::bytes(bytes)
+        )
+    };
     let mut todo = vec![path.to_path_buf()];
     while let Some(dir) = todo.pop() {
+        // Before each folder is opened too: a tree of empty folders has no entry to stop at,
+        // and nobody waits for a count that reads on past its time.
+        if Instant::now() > until {
+            return more_than(files, bytes);
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             seen += 1;
             if seen > COUNT_AT_MOST || Instant::now() > until {
-                return format!(
-                    "<span class=small>more than {} files, {}</span>",
-                    words::count(files),
-                    words::bytes(bytes)
-                );
+                return more_than(files, bytes);
             }
             match entry.file_type() {
                 Ok(t) if t.is_dir() => todo.push(entry.path()),
@@ -420,6 +510,62 @@ fn size(path: &Path, until: Instant) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a folder holds is counted through [`Counting`] as before: files and their bytes,
+    /// folders below included.
+    #[test]
+    fn a_folder_is_counted_off_the_page() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir_all(dir.path().join("2026/empty"))?;
+        std::fs::write(dir.path().join("2026/a.jpg"), "12345")?;
+        let soon = Instant::now() + Duration::from_secs(30);
+        let counted = Counting::default().size_by(dir.path(), soon, size);
+        assert_eq!(counted, "<span class=small>1 files, 5 bytes</span>");
+        // Its time up before a folder is opened: "more than", at once.
+        let late = size(dir.path(), Instant::now() - Duration::from_millis(1));
+        assert!(late.contains("more than 0 files"), "{late}");
+        Ok(())
+    }
+
+    /// A folder whose count doesn't come back doesn't hold the page (#613): nothing is said
+    /// of its size once the page's time is up, it isn't counted again while that count is
+    /// under way, and other folders are counted as before.
+    #[test]
+    fn a_count_that_never_ends_holds_no_page() {
+        let counting = Counting::default();
+        let soon = || Instant::now() + Duration::from_secs(5);
+        let (release, held) = mpsc::channel::<()>();
+        let stuck = Path::new("/stuck");
+        let began = Instant::now();
+        let size = counting.size_by(stuck, began + Duration::from_millis(100), move |_, _| {
+            let _ = held.recv();
+            "never shown".into()
+        });
+        assert_eq!(size, "");
+        assert!(began.elapsed() < Duration::from_secs(2), "the page went on");
+        // Under way still: not started again, and nothing waited for.
+        let asked = Instant::now();
+        let again = counting.size_by(stuck, soon(), |_, _| "counted twice".into());
+        assert_eq!(again, "");
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        // Another folder is counted.
+        let other = counting.size_by(Path::new("/other"), soon(), |_, _| "12 files".into());
+        assert_eq!(other, "12 files");
+        // The page's time up already: nothing is counted.
+        let late = counting.size_by(Path::new("/late"), Instant::now(), |_, _| "late".into());
+        assert_eq!(late, "");
+        // Back at last: the next page counts it anew.
+        drop(release);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !lock(&counting.0).is_empty() {
+            assert!(Instant::now() < end, "the count ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            counting.size_by(stuck, soon(), |_, _| "3 files".into()),
+            "3 files"
+        );
+    }
 
     /// The Desktop new here: a new folder named as the computer (made one the drive takes, or
     /// left for the drive's default), or, with folders in Desktops, one of those to join; synced

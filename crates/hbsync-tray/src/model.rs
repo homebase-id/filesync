@@ -931,12 +931,12 @@ mod tests {
         assert_eq!(look(&v), Look::Busy);
         assert_eq!(status_line(&v), "Syncing 3 of 12 files, 1.0 MB of 40 MB");
 
-        // Start-up: catching up until its first sync has a plan, then that sync's progress.
-        let mut s = status(State::Starting);
-        let d = running(s.clone());
+        // Start-up: catching up, until its first sync has files to move (it is syncing then).
+        let d = running(status(State::Starting));
         let v = view(&d, &[]);
         assert_eq!(look(&v), Look::Busy);
         assert_eq!(status_line(&v), "Catching up…");
+        let mut s = status(State::Syncing);
         s.progress = Some(Progress {
             files_done: 1_234,
             files_total: 19_000,

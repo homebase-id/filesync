@@ -395,6 +395,10 @@ proptest! {
     /// where every client is one or the other (the oracle counted only those that wait for
     /// it: seed in the regressions file). And a tag this client's user sets on what is left
     /// out here for a held name isn't sent meanwhile (its seed too).
+    /// A folder in Recently deleted that waits for what is in it there stays where a client
+    /// has it, and keeps the folder it is in there, gone on the drive too, though a newer
+    /// client moved it elsewhere before it was removed (the oracle went by the drive's last
+    /// place for it and wanted the folder here gone: filesync #626, its seed too).
     #[test]
     fn what_waits_holds_its_name_while_a_user_makes_items(
         events in proptest::collection::vec(naming_waiting_event(3), 0..120)

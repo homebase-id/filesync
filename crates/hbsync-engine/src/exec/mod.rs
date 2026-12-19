@@ -95,8 +95,6 @@ pub(crate) struct Executor<'a> {
     /// Set by the caller to stop the run between operations.
     stop: Option<Arc<AtomicBool>>,
     progress: Arc<Counters>,
-    /// The transfers already in `progress`'s total.
-    counted: HashSet<NodeId>,
     /// What the run put on the recent list as it went ([`Executor::tell`]): how many of the
     /// report's entries, after which mark in the list (none: nothing yet), and when it last
     /// did, or began.
@@ -250,7 +248,6 @@ impl<'a> Executor<'a> {
             heard: Heard::default(),
             stop: None,
             progress: Arc::default(),
-            counted: HashSet::new(),
             told: 0,
             listed_after: None,
             told_at: Instant::now(),
@@ -349,10 +346,11 @@ impl<'a> Executor<'a> {
     }
 
     fn run_ops(&mut self, ops: Vec<Op>) -> Result<(), StateError> {
-        let visible = ops.iter().filter(|op| activity::kind_of(op).is_some());
-        self.progress
-            .files_total
-            .fetch_add(visible.count() as u64, Ordering::Relaxed);
+        // Each once a sync: one an earlier round left undone is in the total already.
+        let visible = ops
+            .iter()
+            .filter_map(|op| Some((op.node(), activity::kind_of(op)?)));
+        self.progress.planned(visible);
         self.count_bytes(&ops)?;
         self.schedule.load(ops);
         let mut batch = Batch::default();
@@ -742,11 +740,30 @@ impl<'a> Executor<'a> {
     /// Adds what `op` did to the report, for people: transfers, moves and deletes. `gone`:
     /// the path of an item it removed, taken before it ran (its rows may be gone now).
     fn record(&mut self, op: &Op, gone: Option<String>, no_bytes: bool) -> Result<(), StateError> {
+        let node = op.node();
+        // What was counted for what the operation lets go, with what is below it, isn't to
+        // do any more.
+        let below: Option<&[NodeId]> = match op {
+            Op::LocalDelete { subtree, .. }
+            | Op::Forget { subtree, .. }
+            | Op::LocalEvict { subtree, .. } => Some(subtree),
+            Op::LocalDetach { .. } => Some(&[]),
+            _ => None,
+        };
+        if let Some(below) = below {
+            // (A delete's own count among them: done so, like the rest.)
+            self.progress
+                .done_otherwise(below.iter().copied().chain([node]));
+        }
+        // (Its upload goes on under the new node, counted there.)
+        if let Op::LocalFork { .. } = op {
+            self.progress
+                .dropped(node, hbsync_types::activity::SyncedKind::Uploaded);
+        }
         let Some(kind) = activity::kind_of(op) else {
             return Ok(());
         };
-        self.progress.files_done.fetch_add(1, Ordering::Relaxed);
-        let node = op.node();
+        self.progress.done(node, kind);
         let (path, bytes) = match gone {
             Some(path) => (Some(path), 0),
             None => self.db.read(|s| {
@@ -793,18 +810,15 @@ impl<'a> Executor<'a> {
                     }
                     _ => s.local_by_node(node)?.map(|row| row.fingerprint.size),
                 };
-                sizes.extend(size.map(|size| (node, size)));
+                sizes.extend(
+                    activity::kind_of(op)
+                        .zip(size)
+                        .map(|(kind, size)| (node, kind, size)),
+                );
             }
             Ok(sizes)
         })?;
-        let total: u64 = sizes
-            .into_iter()
-            .filter(|(node, _)| self.counted.insert(*node))
-            .map(|(_, size)| size)
-            .sum();
-        self.progress
-            .bytes_total
-            .fetch_add(total, Ordering::Relaxed);
+        self.progress.sized(sizes.into_iter());
         Ok(())
     }
 
@@ -835,14 +849,13 @@ impl<'a> Executor<'a> {
         } else {
             self.disk.flush_ids(self.db)?;
         }
-        // Counted up front by `count_bytes`; a retried transfer's bytes count once.
+        // Counted up front by `count_bytes`, and put right here where a job's size is another
+        // by now; a retried transfer's bytes count once.
         let progress = Arc::clone(&self.progress);
-        let new_bytes: u64 = jobs
-            .iter()
-            .filter(|j| self.counted.insert(j.node()))
-            .map(Job::size)
-            .sum();
-        progress.bytes_total.fetch_add(new_bytes, Ordering::Relaxed);
+        progress.sized(
+            jobs.iter()
+                .filter_map(|j| Some((j.node(), j.shows()?, j.size()))),
+        );
         // Commit transfers as soon as they finish (with the others that finished meanwhile):
         // small files don't wait for a large one, and a crash loses only transfers still in
         // flight.
@@ -1174,7 +1187,7 @@ use settling::Settling;
 mod tests;
 
 pub use delete::keeps_its_folder;
-use delete::{Deleted, unsynced, unsynced_nor_held};
+use delete::{Deleted, not_as_synced, unhashed, unsynced, unsynced_nor_held};
 use disk::Disk;
 #[cfg(feature = "testkit")]
 pub use hooks::{Aside, Faults, Meanwhile};

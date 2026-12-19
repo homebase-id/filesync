@@ -825,14 +825,18 @@ impl Reconciler<'_> {
         if !self.left.insert(node) {
             return false;
         }
-        for n in self.merged.subtree(node) {
+        let out = self.merged.subtree(node);
+        for &n in &out {
             // Its conflict copy isn't made while it is left out (edited on both sides: judged
             // again once the name is free): half of one, sent with no item here to send, is
             // planned at every sync (a member's of an item it may change, too).
             self.unfork(n);
             // A conflict copy left out with the folder it is to be made in, its original
-            // elsewhere (the drive moved that one out): the original waits with it.
-            if let Some(original) = self.forked_into(n) {
+            // elsewhere (the drive moved that one out): the original waits with it. Not one
+            // whose original is left out here too, met after its copy (the walk goes folder
+            // by folder, a folder's items by id): that one's copy simply isn't made, above,
+            // and nothing is told of it (filesync #627).
+            if let Some(original) = self.forked_into(n).filter(|o| !out.contains(o)) {
                 self.fork_waits(original);
             }
             // On an identity's own drive nothing moves out: where it is put back here it may
