@@ -36,8 +36,8 @@ pub(super) struct Checked<'r> {
 
 impl Executor<'_> {
     /// Deletes the item of `row`, with what is below it (`rows`, its subtree's rows in walk
-    /// order, `row`'s first), still as the plan saw it here (the caller checked the item and,
-    /// but in a read-only folder, that none of it is [`unsynced`]): a folder first looked at
+    /// order, `row`'s first), still as the plan saw it here (the caller checked the item, and
+    /// that none of it is [`unsynced`]; in a share, [`unsynced_nor_held`]): a folder first looked at
     /// in place (what changed, what stays here: then it doesn't move), then moved aside,
     /// checked there, unlinked. `whole`: one that holds what stays here is left
     /// ([`Deleted::Holding`]); otherwise that, too, is something the plan didn't see. An
@@ -157,11 +157,13 @@ pub(super) fn unsynced<'a>(
 
 /// [`unsynced`], for a folder another identity shares (§13), whose plan also lets go of what
 /// the drive holds: the first of `rows` that is neither the version its base records nor an
-/// item the drive holds as it is here (the same kind; a file, the same bytes: of its node's
-/// version on the drive, or in Recently deleted, where a folder's removal took it along).
-/// The planner's own rule for what going back to the drive's state loses (`loses_here`),
-/// asked of the state DB. A file not hashed is never one the drive is known to hold. One read
-/// more for each item that isn't its base's version.
+/// item the drive holds as it is here (its node live there, of the same kind; a file, of the
+/// same bytes). What the planner takes for no loss in going back to the drive's state
+/// (`loses_here`), asked of the state DB; it moves the rest out first, an item whose node is
+/// in Recently deleted too, so none of that is a delete's to take. (A live row that a
+/// folder's removal took along passes here, where the planner's tree is without it: its
+/// bytes are on the drive.) A file not hashed is never one the drive is known to hold. One
+/// read more for each item that isn't its base's version.
 pub(super) fn unsynced_nor_held<'a>(
     s: &ReadTx<'_>,
     rows: &'a [LocalRow],
@@ -170,15 +172,11 @@ pub(super) fn unsynced_nor_held<'a>(
         let Some(found) = unsynced(s, std::slice::from_ref(r))? else {
             continue;
         };
-        let drives = match s.get_mirror(r.node)? {
-            Some(live) => Some(live),
-            None => s.removed_by_node(r.node)?.map(|removed| removed.row),
-        };
-        let held = drives.is_some_and(|d| {
-            d.kind == r.kind
+        let held = s.get_mirror(r.node)?.is_some_and(|drives| {
+            drives.kind == r.kind
                 && match r.kind {
                     NodeKind::Folder => true,
-                    NodeKind::File => r.hash.is_some() && d.file.map(|f| f.hash) == r.hash,
+                    NodeKind::File => r.hash.is_some() && drives.file.map(|f| f.hash) == r.hash,
                 }
         });
         if !held {

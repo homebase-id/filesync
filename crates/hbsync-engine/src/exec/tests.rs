@@ -6011,9 +6011,32 @@ fn a_shares_delete_takes_what_the_drive_holds() -> R {
     Ok(())
 }
 
-/// As one does that a folder's removal took along to Recently deleted, as it is here.
+/// As does a synced file edited here to the bytes the drive has by now, and a folder with no
+/// base that the drive has as a folder.
 #[test]
-fn a_shares_delete_takes_what_recently_deleted_holds() -> R {
+fn a_shares_delete_takes_an_edit_to_the_drives_bytes_and_a_folder_the_drive_has() -> R {
+    let mut h = Harness::new()?;
+    let out = read_only(&mut h)?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    h.local_file("d/a", a, b"A2")?;
+    h.mirror(a, "a", some_version(), b"A2")?;
+    let made = NodeId::new();
+    h.local_folder("d/made", made)?;
+    let folder = mirror_row(made, d, NodeKind::Folder, "made", h.content(b""), None);
+    h.db.write(|s| s.account().put_mirror(&folder))?;
+    let mut subtree = vec![d, a, made];
+    subtree.sort();
+    let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(!h.at("d")?.exists());
+    drop(out);
+    Ok(())
+}
+
+/// Not one whose node is in Recently deleted, though as it is here: the plan moves that out
+/// (§13), so a delete that lists it is a fault.
+#[test]
+fn a_shares_delete_takes_nothing_with_an_item_only_recently_deleted_holds() -> R {
     let mut h = Harness::new()?;
     let (new, delete, _out) = a_shares_delete(&mut h, b"as the drive had it")?;
     h.mirror(new, "new", some_version(), b"as the drive had it")?;
@@ -6025,8 +6048,8 @@ fn a_shares_delete_takes_what_recently_deleted_holds() -> R {
         })
     })?;
     let report = h.run(vec![delete])?;
-    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-    assert!(!h.at("d")?.exists());
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/new")?)?, b"as the drive had it");
     Ok(())
 }
 
