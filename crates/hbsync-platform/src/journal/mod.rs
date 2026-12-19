@@ -48,6 +48,21 @@ pub trait ChangeJournal: std::fmt::Debug + Send {
     /// The folders touched since `cursor` (a value returned by [`ChangeJournal::now`] or a
     /// previous delta).
     fn since(&mut self, cursor: &str) -> Result<JournalDelta, JournalError>;
+    /// Whether a kept position gets old though nothing changes in the folder: a journal that
+    /// is the whole volume's and of a fixed size (NTFS's) passes it by as others write on
+    /// the volume, and a catch-up from it then walks the folder all the same (filesync
+    /// #607). One that keeps what a quiet folder's position needs says no, and is never
+    /// asked about one ([`ChangeJournal::aging`]).
+    fn ages(&self) -> bool {
+        false
+    }
+    /// Whether `cursor` is getting old: time to read on from it and keep the position read
+    /// up to. Asked now and then while the folder is quiet, of a journal that
+    /// [`ages`](ChangeJournal::ages).
+    fn aging(&mut self, cursor: &str) -> bool {
+        let _ = cursor;
+        false
+    }
 }
 
 /// Opens the journal for `root`, if the OS and file system have a trustworthy one.
