@@ -36,8 +36,8 @@ pub(super) struct Checked<'r> {
 
 impl Executor<'_> {
     /// Deletes the item of `row`, with what is below it (`rows`, its subtree's rows in walk
-    /// order, `row`'s first), still as the plan saw it here (the caller checked the item and,
-    /// but in a read-only folder, that none of it is [`unsynced`]): a folder first looked at
+    /// order, `row`'s first), still as the plan saw it here (the caller checked the item, and
+    /// that none of it is [`unsynced`]; in a share, [`unsynced_nor_held`]): a folder first looked at
     /// in place (what changed, what stays here: then it doesn't move), then moved aside,
     /// checked there, unlinked. `whole`: one that holds what stays here is left
     /// ([`Deleted::Holding`]); otherwise that, too, is something the plan didn't see. An
@@ -167,6 +167,47 @@ pub(super) fn not_as_synced(base: Option<&BaseRow>, row: &LocalRow) -> Option<&'
 /// A file whose bytes a scan is still to hash (§6.3): not a new one, hashed as it is sent.
 pub(super) fn unhashed(row: &LocalRow) -> bool {
     row.kind == NodeKind::File && row.hash.is_none() && !row.send_hash
+}
+
+/// [`unsynced`], for a folder another identity shares (§13), whose plan also lets go of what
+/// the drive holds: the first of `rows` that is neither the version its base records nor an
+/// item the drive holds as it is here, with why it is neither. Held so: its node is live on
+/// the drive in this folder's part of it (not taken along by a folder's removal), of the
+/// same kind and, a file, of the same bytes; never one whose base is of another kind, nor a
+/// file not hashed. What the planner takes for no loss in going back to the drive's state
+/// (`loses_here`), asked of the state DB: it moves the rest out first, so none of that is a
+/// delete's to take. A few reads more for each item that isn't its base's version.
+pub(super) fn unsynced_nor_held<'a>(
+    s: &ReadTx<'_>,
+    rows: &'a [LocalRow],
+    scope: &crate::scope::Scope,
+) -> Result<Option<(&'a LocalRow, String)>, StateError> {
+    for r in rows {
+        let Some((_, why)) = unsynced(s, std::slice::from_ref(r))? else {
+            continue;
+        };
+        let not_held = if s.get_base(r.node)?.is_some_and(|b| b.state.kind != r.kind) {
+            Some("its base is of another kind")
+        } else if r.kind == NodeKind::File && r.hash.is_none() {
+            Some("what the drive has can't be told from it")
+        } else {
+            match s.get_mirror(r.node)? {
+                None => Some("the drive doesn't have it"),
+                Some(drives) if drives.kind != r.kind => Some("the drive has it as another kind"),
+                Some(drives) if drives.file.map(|f| f.hash) != r.hash => {
+                    Some("the drive has other bytes")
+                }
+                Some(_) if view::gone_on_drive(s, r.node, scope)? => {
+                    Some("a folder's removal on the drive took it along")
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some(not_held) = not_held {
+            return Ok(Some((r, format!("{why}, and {not_held}"))));
+        }
+    }
+    Ok(None)
 }
 
 /// How a check looks at an item.

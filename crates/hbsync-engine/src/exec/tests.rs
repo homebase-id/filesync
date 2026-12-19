@@ -6137,20 +6137,164 @@ fn a_delete_judges_a_base_with_no_local_hash_by_its_content() -> R {
     Ok(())
 }
 
-/// A read-only folder's delete isn't asked this: its plan lets go of what the drive holds,
-/// synced here or not (§13).
-#[test]
-fn a_read_only_folders_delete_takes_what_its_plan_lists() -> R {
-    let mut h = Harness::new()?;
-    let _out = read_only(&mut h)?;
-    let (d, a) = a_synced_folder(&mut h)?;
+/// A synced folder `d` of a folder another identity shares, with a file `new` in it that has
+/// no base, holding `here`; and the delete of the folder with all in it.
+fn a_shares_delete(
+    h: &mut Harness,
+    here: &[u8],
+) -> Result<(NodeId, Op, tempfile::TempDir), Box<dyn std::error::Error>> {
+    let out = read_only(h)?;
+    let (d, a) = a_synced_folder(h)?;
     let new = NodeId::new();
-    h.local_file("d/new", new, b"as the drive has it")?;
+    h.local_file("d/new", new, here)?;
     let mut subtree = vec![d, a, new];
+    subtree.sort();
+    Ok((new, Op::LocalDelete { node: d, subtree }, out))
+}
+
+/// A share's plan also lets go of what the drive holds, synced here or not (§13): an item
+/// with no base that holds the bytes of its node's version on the drive goes with its folder.
+#[test]
+fn a_shares_delete_takes_what_the_drive_holds() -> R {
+    let mut h = Harness::new()?;
+    let (new, delete, _out) = a_shares_delete(&mut h, b"as the drive has it")?;
+    h.mirror(new, "new", some_version(), b"as the drive has it")?;
+    let report = h.run(vec![delete])?;
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(!h.at("d")?.exists());
+    Ok(())
+}
+
+/// As does a synced file edited here to the bytes the drive has by now, and a folder with no
+/// base that the drive has as a folder.
+#[test]
+fn a_shares_delete_takes_an_edit_to_the_drives_bytes_and_a_folder_the_drive_has() -> R {
+    let mut h = Harness::new()?;
+    let out = read_only(&mut h)?;
+    let (d, a) = a_synced_folder(&mut h)?;
+    h.local_file("d/a", a, b"A2")?;
+    h.mirror(a, "a", some_version(), b"A2")?;
+    let made = NodeId::new();
+    h.local_folder("d/made", made)?;
+    let folder = mirror_row(made, d, NodeKind::Folder, "made", h.content(b""), None);
+    h.db.write(|s| s.account().put_mirror(&folder))?;
+    let mut subtree = vec![d, a, made];
     subtree.sort();
     let report = h.run(vec![Op::LocalDelete { node: d, subtree }])?;
     assert!(report.skipped.is_empty(), "{:?}", report.skipped);
     assert!(!h.at("d")?.exists());
+    drop(out);
+    Ok(())
+}
+
+/// Not one whose node is in Recently deleted, though as it is here: the plan moves that out
+/// (§13), so a delete that lists it is a fault.
+#[test]
+fn a_shares_delete_takes_nothing_with_an_item_only_recently_deleted_holds() -> R {
+    let mut h = Harness::new()?;
+    let (new, delete, _out) = a_shares_delete(&mut h, b"as the drive had it")?;
+    h.mirror(new, "new", some_version(), b"as the drive had it")?;
+    h.db.write(|s| {
+        let row = s.get_mirror(new)?.expect("its row");
+        s.account().move_to_removed(&hbsync_state::RemovedRow {
+            row,
+            removed_at: Some(1),
+        })
+    })?;
+    let report = h.run(vec![delete])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/new")?)?, b"as the drive had it");
+    Ok(())
+}
+
+/// Nor one that a folder's removal on the drive took along, though its own row is live and as
+/// it is here: the plan's tree is without it, and moves it out.
+#[test]
+fn a_shares_delete_takes_nothing_with_an_item_a_removal_took_along() -> R {
+    let mut h = Harness::new()?;
+    let (new, delete, _out) = a_shares_delete(&mut h, b"as the drive had it")?;
+    // Its folder on the drive, removed after the file was written.
+    let gone = NodeId::new();
+    let folder = mirror_row(
+        gone,
+        NodeId::ROOT,
+        NodeKind::Folder,
+        "gone",
+        h.content(b""),
+        Some(1),
+    );
+    let file = h.content(b"as the drive had it");
+    let row = mirror_row(new, gone, NodeKind::File, "new", file, Some(1));
+    h.db.write(|s| {
+        s.account().move_to_removed(&hbsync_state::RemovedRow {
+            row: folder,
+            removed_at: Some(100),
+        })?;
+        s.account().put_mirror(&row)
+    })?;
+    let report = h.run(vec![delete])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    let why = format!("{:?}", report.skipped);
+    assert!(why.contains("took it along"), "{why}");
+    assert_eq!(fs::read(h.at("d/new")?)?, b"as the drive had it");
+    Ok(())
+}
+
+/// Nor one whose base is of another kind, whatever the drive has: the plan always moves that
+/// out.
+#[test]
+fn a_shares_delete_takes_nothing_with_an_item_whose_base_is_of_another_kind() -> R {
+    let mut h = Harness::new()?;
+    let (new, delete, _out) = a_shares_delete(&mut h, b"as the drive has it")?;
+    h.mirror(new, "new", some_version(), b"as the drive has it")?;
+    h.synced_as(new, NodeState::folder(NodeId::ROOT, "new"))?;
+    let report = h.run(vec![delete])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert!(h.at("d/new")?.exists());
+    Ok(())
+}
+
+/// Whatever its plan lists, a share's delete takes nothing where an item in it is neither
+/// synced nor on the drive as it is here (#542: only the plan stood between a fault of the
+/// planner's and such a file): one made here and never sent, the drive without it.
+#[test]
+fn a_shares_delete_takes_nothing_with_an_item_only_here() -> R {
+    let mut h = Harness::new()?;
+    let (_, delete, _out) = a_shares_delete(&mut h, b"only here")?;
+    let report = h.run(vec![delete])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/new")?)?, b"only here");
+    assert!(h.at("d/a")?.exists(), "nothing of the folder went");
+    Ok(())
+}
+
+/// Nor with one that holds other bytes than the drive's version of it.
+#[test]
+fn a_shares_delete_takes_nothing_with_an_item_the_drive_has_otherwise() -> R {
+    let mut h = Harness::new()?;
+    let (new, delete, _out) = a_shares_delete(&mut h, b"edited here")?;
+    h.mirror(new, "new", some_version(), b"the drive's")?;
+    let report = h.run(vec![delete])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert_eq!(fs::read(h.at("d/new")?)?, b"edited here");
+    Ok(())
+}
+
+/// Nor with a file not hashed, though the drive may hold its bytes: they aren't known to be
+/// those. It is read again first.
+#[test]
+fn a_shares_delete_takes_nothing_with_a_file_not_hashed() -> R {
+    let mut h = Harness::new()?;
+    let (new, delete, _out) = a_shares_delete(&mut h, b"as the drive has it")?;
+    h.mirror(new, "new", some_version(), b"as the drive has it")?;
+    h.db.write(|s| {
+        let row = s.local_by_node(new)?.expect("its row");
+        s.folder().put_local(&LocalRow { hash: None, ..row })
+    })?;
+    let report = h.run(vec![delete])?;
+    assert!(skipped_as_unsynced(&report), "{:?}", report.skipped);
+    assert!(h.at("d/new")?.exists());
+    assert_eq!(report.rescan, [RelPath::new("d")?], "hashed by a scan");
     Ok(())
 }
 
