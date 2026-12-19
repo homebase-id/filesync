@@ -4903,11 +4903,19 @@ fn read_only_one_left_out_for_its_name_makes_no_conflict_copy_meanwhile() {
 /// The same of a file in a folder left out for its name: no copy of it either, and nothing
 /// told of one. And where the drive moved the file out of that folder besides, its copy
 /// would be made in the folder left out: the file waits as it is here, and says so.
+/// Whichever of the file and its copy has the lower id (filesync #627: the folder's items are
+/// met in id order, and the copy met first told of a copy that waits where none is made; a
+/// file's id is made in time order and its copy's is a hash, so about 1 in 160 is).
 #[test]
 fn read_only_a_folder_left_out_for_its_name_makes_no_conflict_copy_in_it() {
-    let [c, x, f, e] = ids(4)[..] else {
-        unreachable!()
-    };
+    let low = [1, 2, 3, 4].map(|n| NodeId(Uuid::from_u128(n)));
+    let high = [4, 3, 2, 1].map(|n| NodeId(Uuid::from_u128(u128::MAX - n)));
+    for ids in [low, high] {
+        a_folder_left_out_makes_no_conflict_copy_in_it(ids);
+    }
+}
+
+fn a_folder_left_out_makes_no_conflict_copy_in_it([c, x, f, e]: [NodeId; 4]) {
     let world = |moved_out: bool| {
         let mut w = read_only();
         w.synced(c, file(ROOT, "taken", "c"))
