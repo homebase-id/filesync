@@ -107,16 +107,17 @@ impl ChangeJournal for UsnJournal {
         true
     }
 
-    /// In the older half of what the journal still holds (or out of it already): at the pace
-    /// the volume is written, it lasts about as long again as it has. A journal that can't
-    /// be asked just now says nothing against it.
+    /// More than half the journal's size was written since (or it is out of it already): at
+    /// the pace the volume is written, it lasts about as long again as it has. A journal that
+    /// can't be asked just now says nothing against it; one ahead of the journal (the volume
+    /// put back from an image) is left to the next read, which finds it so.
     fn aging(&mut self, cursor: &str) -> bool {
         let Ok(data) = self.volume().and_then(|volume| query(&volume)) else {
             return false;
         };
         match parse(cursor) {
             Ok((journal_id, at)) if journal_id == data.UsnJournalID => {
-                older_half(at, data.FirstUsn, data.NextUsn)
+                getting_old(at, data.FirstUsn, data.NextUsn, data.MaximumSize)
             }
             // Another journal's, or none of one: of no use to a catch-up as it is.
             _ => true,
@@ -196,10 +197,11 @@ impl ChangeJournal for UsnJournal {
     }
 }
 
-/// Whether the position `at` is in the older half of a journal that holds `first..next`
-/// (below `first`: passed by already).
-fn older_half(at: i64, first: i64, next: i64) -> bool {
-    at < first.saturating_add(next.saturating_sub(first) / 2)
+/// Whether the position `at` is getting old in a journal of `size` bytes at most that holds
+/// `first..next`: below `first` (passed by already), or more than half a journal behind
+/// `next` (a position is a byte offset into all the journal ever held).
+fn getting_old(at: i64, first: i64, next: i64, size: u64) -> bool {
+    at < first || u64::try_from(next.saturating_sub(at)).is_ok_and(|behind| behind > size / 2)
 }
 
 fn parse(cursor: &str) -> Result<(u64, i64), JournalError> {
@@ -284,15 +286,50 @@ mod tests {
 
     type R = Result<(), Box<dyn std::error::Error>>;
 
-    /// A position is given up for a newer one once half of what the journal holds is newer
-    /// than it, or the journal has passed it by.
+    /// A position is getting old once more than half a journal was written since, or the
+    /// journal has passed it by.
     #[test]
-    fn a_position_in_the_older_half_is_getting_old() {
-        assert!(!older_half(1_000, 0, 1_000), "the newest");
-        assert!(!older_half(600, 200, 1_000), "in the newer half");
-        assert!(!older_half(600, 200, 1_000) && older_half(599, 200, 1_000));
-        assert!(older_half(100, 200, 1_000), "passed by");
-        assert!(!older_half(5, 5, 5), "an empty journal");
+    fn a_position_half_a_journal_behind_is_getting_old() {
+        let size = 1_000;
+        assert!(!getting_old(5_000, 4_200, 5_000, size), "the newest");
+        assert!(!getting_old(4_500, 4_200, 5_000, size), "half behind");
+        assert!(getting_old(4_499, 4_200, 5_000, size), "more than half");
+        assert!(getting_old(4_100, 4_200, 5_000, size), "passed by");
+        // A journal not yet at its size: what it holds says nothing, how far behind does.
+        assert!(!getting_old(10, 0, 400, size));
+        assert!(
+            !getting_old(6_000, 4_200, 5_000, size),
+            "ahead of the journal"
+        );
+        assert!(!getting_old(0, 0, 0, 0), "an empty journal");
+        assert!(getting_old(i64::MIN, 0, i64::MAX, u64::MAX));
+        assert!(!getting_old(i64::MAX, 0, i64::MIN, 0));
+    }
+
+    /// A real journal's positions: the newest isn't getting old; another journal's is; one the
+    /// journal no longer holds is, and can't be read from ("wrapped").
+    #[test]
+    fn a_real_journals_positions_get_old() -> R {
+        let dir = tempfile::tempdir()?;
+        let Some(mut journal) = journal_of(dir.path())? else {
+            return Ok(());
+        };
+        assert!(journal.ages());
+        let now = journal.now()?;
+        assert!(!journal.aging(&now));
+        let (id, _) = parse(&now)?;
+        assert!(journal.aging(&format!("usn:{:x}:0", id ^ 1)), "another's");
+        let first = query(&journal.volume()?)?.FirstUsn;
+        if first > 0 {
+            let gone = format!("usn:{id:x}:{}", first - 1);
+            assert!(journal.aging(&gone));
+            let err = journal.since(&gone).expect_err("passed by");
+            assert!(
+                matches!(&err, JournalError::Unusable(why) if why.contains("wrapped")),
+                "{err}"
+            );
+        }
+        Ok(())
     }
 
     /// The journal for `root`; none where its file system has none (FAT) or its volume's isn't

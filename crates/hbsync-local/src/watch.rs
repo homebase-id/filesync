@@ -674,9 +674,6 @@ pub struct LocalObserver {
     /// From when a journal whose positions get old ([`ChangeJournal::ages`]) is asked whether
     /// the stored one is, at the next poll then ([`AGING_ASKED`]).
     aging_due: Instant,
-    /// `unsaved` only for the journal's saying so: where the new position can't be stored
-    /// after one quiet period, it is given up until the journal is asked again.
-    aged: bool,
     /// The last batch was cut off by `max_delay`: events may still be queued.
     more: bool,
     /// When to look into new folders once more, and which (see [`RECHECK`]).
@@ -737,7 +734,8 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// ([`ChangeJournal::aging`]), at the least: at a poll, which whoever runs the folder makes
 /// when something happens and now and then besides (the daemon's loop, 10 min at most), so no
 /// wake-up is added for it. One question of the OS an hour, only of a journal whose positions
-/// get old, and a position stored (one small commit) only when the answer is yes. A volume
+/// get old; on a yes the journal is read from the stored position to now (up to half of what
+/// it holds: the whole volume's records) and that position stored, one small commit. A volume
 /// written so much that its journal turns over in less (a build: minutes, measured for
 /// filesync #604) passes the position by all the same, and the start-up after it walks.
 const AGING_ASKED: Duration = Duration::from_secs(3600);
@@ -787,7 +785,6 @@ impl LocalObserver {
             settling: None,
             // (Start-up's catch-up stores one first.)
             aging_due: Instant::now() + AGING_ASKED,
-            aged: false,
             more: false,
             recheck: None,
             young: BTreeMap::new(),
@@ -881,6 +878,34 @@ impl LocalObserver {
                 return Ok(Some(report));
             }
         }
+        // A quiet folder's stored position gets old where the journal is the whole volume's
+        // ([`AGING_ASKED`], filesync #607). The journal is replayed from it then, as a start-up
+        // would: what it names is rescanned (nothing, with a watcher that told all; what one
+        // that stopped telling missed), and the position read up to is stored. Never a
+        // position taken unread: no change coming says nothing of a watcher that tells none.
+        if now >= self.aging_due
+            && self.watcher.is_some()
+            && let Some(journal) = self.journal.as_mut().filter(|j| j.ages())
+        {
+            let stored = db.read(|s| s.get_kv(keys::JOURNAL_CURSOR))?;
+            self.aging_due = now + AGING_ASKED;
+            // (None stored, or one the journal has passed by already: the next start-up
+            // walks, and stores one.)
+            if let Some(cursor) = stored.filter(|cursor| journal.aging(cursor))
+                && let Ok((report, _)) =
+                    crate::journal::replay(db, &self.root, journal.as_mut(), &cursor, &self.opts)?
+            {
+                // Read up to there, and recorded: what a batch left unsaved is covered.
+                (self.unsaved, self.settling) = (false, None);
+                self.note_young(&report, &[]);
+                self.note_new_folders(&report);
+                if report.added + report.removed + report.modified + report.moved > 0 {
+                    // The queue wasn't looked at: poll again at once.
+                    self.more = true;
+                    return Ok(Some(report));
+                }
+            }
+        }
         // Folders due for another look (new ones, those asked of: `look_at`) are looked at
         // with what the watcher has queued, in one pass: by themselves they show a folder
         // moved since as gone from its place, and only the events say where it is now (sync
@@ -907,8 +932,9 @@ impl LocalObserver {
         // later is replayed after a crash. A batch cut off by `max_delay` may leave events
         // queued: it stores nothing. Then a position taken while nothing is recorded is stored
         // once no change came for a quiet period after it (`settling`), as the OS has
-        // delivered everything before it by then. Nothing is taken while nothing changes,
-        // but where the journal says the stored one is getting old (below).
+        // delivered everything before it by then. Nothing is taken while nothing changes
+        // (a stored position that gets old meanwhile is read on from, above: never replaced
+        // by one taken unread).
         // Only while one watcher tells throughout: one that takes its events from another
         // folder's is told nothing while that one doesn't watch, and what changes then is
         // found by walking (the position stored stays older, which is safe). And its events
@@ -918,19 +944,6 @@ impl LocalObserver {
         // what was made before the position has come).
         let from = watcher.from();
         let fed = matches!(watcher.source, Source::Fed(..));
-        // Where the journal says the stored position is getting old ([`AGING_ASKED`]), a new
-        // one is taken and stored as an unsaved batch's is, below (filesync #607).
-        if !self.unsaved
-            && now >= self.aging_due
-            && from.0 != 0
-            && let Some(journal) = self.journal.as_mut().filter(|j| j.ages())
-        {
-            self.aging_due = now + AGING_ASKED;
-            let stored = db.read(|s| s.get_kv(keys::JOURNAL_CURSOR))?;
-            // (None stored: the next start-up walks anyway, unless one is taken.)
-            self.unsaved = stored.is_none_or(|cursor| journal.aging(&cursor));
-            self.aged = self.unsaved;
-        }
         if self.unsaved
             && self.settling.is_none()
             && from.0 != 0
@@ -955,17 +968,10 @@ impl LocalObserver {
             if let Some((_, at, _)) = &self.settling
                 && Instant::now() >= *at
                 && let Some((position, _, told_by)) = self.settling.take()
+                && told_by == watcher.from()
             {
-                if told_by == watcher.from() {
-                    db.write(|s| s.folder().set_kv(keys::JOURNAL_CURSOR, &position))?;
-                    self.unsaved = false;
-                } else if self.aged {
-                    // The watcher thread it takes from was busy meanwhile: a position only
-                    // the journal's age asked for isn't taken again every quiet period (a
-                    // batch's is: it holds changes a start-up would replay).
-                    self.unsaved = false;
-                }
-                self.aged = false;
+                db.write(|s| s.folder().set_kv(keys::JOURNAL_CURSOR, &position))?;
+                self.unsaved = false;
             }
             if !again.is_empty() {
                 return self.look_into(db, &again);
@@ -973,7 +979,6 @@ impl LocalObserver {
             return Ok(None);
         };
         self.settling = None;
-        self.aged = false;
         self.more = !batch.drained;
         let one_told = from.0 != 0 && !fed;
         #[cfg(feature = "testkit")]
@@ -2248,27 +2253,32 @@ mod tests {
         Ok(())
     }
 
-    /// A quiet folder's stored position is given up for a newer one when its journal says it
-    /// is getting old (#607): the journal is asked now and then, not right after start-up,
-    /// and a new position is taken and stored only on a yes, after a quiet period like any
-    /// other. With none stored, one is taken.
+    /// A quiet folder's stored position that its journal says is getting old (#607) is read
+    /// on from, as a start-up would: what the journal names is rescanned, so a change no
+    /// event told of is found, and the position read up to is stored. The journal is asked
+    /// now and then, not right after start-up, with no deadline of its own; a position it
+    /// can't read from, or none, is left for the next start-up's walk.
     #[test]
-    fn a_position_getting_old_is_replaced_while_the_folder_is_quiet()
+    fn a_position_getting_old_is_read_on_from_while_the_folder_is_quiet()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         let opts = ScanOptions::for_root(&root, hbsync_fileio::HashAlgorithm::Blake3);
         let mut db = StateDb::open_in_memory()?;
         let mut observer = LocalObserver::start(&root, opts);
-        let (old, asked) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicUsize::new(0)),
+        let journal = AgingJournal {
+            root: root.clone(),
+            old: Arc::new(AtomicBool::new(false)),
+            asked: Arc::new(AtomicUsize::new(0)),
+            readable: Arc::new(AtomicBool::new(true)),
+        };
+        let (old, asked, readable) = (
+            Arc::clone(&journal.old),
+            Arc::clone(&journal.asked),
+            Arc::clone(&journal.readable),
         );
-        observer.journal = Some(Box::new(AgingJournal {
-            clock: ClockJournal(Instant::now()),
-            old: Arc::clone(&old),
-            asked: Arc::clone(&asked),
-        }));
+        observer.journal = Some(Box::new(journal));
+        // A watcher that tells nothing: only what the test sends would come.
         let (_tx, rx) = channel();
         observer.watcher.as_mut().ok_or("no watcher")?.rx = rx;
         let quiet = Debounce {
@@ -2284,123 +2294,74 @@ mod tests {
         assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         assert_eq!(observer.deadline(), None);
-        // Asked then, and not getting old: nothing is taken, and it is asked again later.
+        // Asked then, and not getting old: nothing is read, and it is asked again later.
         observer.aging_due = Instant::now();
         assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
-        assert!(!observer.unsaved && observer.settling.is_none());
         assert_eq!(stored(&mut db)?.as_deref(), Some("start-up's"));
         assert!(observer.aging_due > Instant::now() + AGING_ASKED / 2);
         assert_eq!(observer.deadline(), None);
 
-        // Getting old: a new one is taken and, a quiet period later, stored (the poll for
-        // that has its deadline, as an unsaved batch's).
+        // Getting old, and a file made meanwhile that no event told of: the journal is read
+        // from the stored position, the file found, the position read up to stored.
+        std::fs::write(
+            root.join("untold.txt"),
+            "made while the watcher told nothing",
+        )?;
         old.store(true, Ordering::SeqCst);
         observer.aging_due = Instant::now();
-        assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
-        assert!(observer.deadline().is_some(), "polled again to store it");
-        let until = Instant::now() + Duration::from_secs(10);
-        while stored(&mut db)?.as_deref() == Some("start-up's") {
-            assert!(Instant::now() < until, "never replaced");
-            std::thread::sleep(quiet.quiet);
-            assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
-        }
-        assert_eq!(asked.load(Ordering::SeqCst), 2, "asked once for it");
+        let report = observer
+            .poll(&mut db, Duration::ZERO, quiet)?
+            .ok_or("nothing found")?;
+        assert_eq!(report.added, 1, "{report:?}");
+        assert_eq!(stored(&mut db)?.as_deref(), Some("read up to"));
         assert!(!observer.unsaved);
 
-        // None stored (start-up couldn't): one is taken at the next asking, unasked.
+        // One the journal can't read from (passed by already) is left as it is, as is none:
+        // the next start-up walks.
+        readable.store(false, Ordering::SeqCst);
+        db.write(|s| s.folder().set_kv(keys::JOURNAL_CURSOR, "passed by"))?;
+        observer.aging_due = Instant::now();
+        while observer.poll(&mut db, Duration::ZERO, quiet)?.is_some() {}
+        assert_eq!(stored(&mut db)?.as_deref(), Some("passed by"));
         db.write(|s| s.folder().delete_kv(keys::JOURNAL_CURSOR))?;
-        old.store(false, Ordering::SeqCst);
-        observer.aging_due = Instant::now();
-        let until = Instant::now() + Duration::from_secs(10);
-        while stored(&mut db)?.is_none() {
-            assert!(Instant::now() < until, "never stored");
-            assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
-            std::thread::sleep(quiet.quiet);
-        }
-        assert_eq!(asked.load(Ordering::SeqCst), 2);
-        Ok(())
-    }
-
-    /// A folder that takes its events from another's watcher gives a position taken for the
-    /// journal's age up when that watcher's thread was busy in the quiet period: it isn't
-    /// taken again every quiet period (as a batch's is, which holds changes), only when the
-    /// journal is asked again.
-    #[test]
-    fn an_aging_position_is_given_up_while_the_giving_watcher_is_busy()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path().canonicalize()?;
-        let theirs = root.join("Shared/tom");
-        std::fs::create_dir_all(&theirs)?;
-        let feeds = Feeds::default();
-        let (gives, takes) = (Feed::Gives(feeds.clone()), Feed::Takes(feeds.clone()));
-        let opts = ScanOptions::for_root(&root, hbsync_fileio::HashAlgorithm::Blake3);
-        let main = LocalObserver::watching(&root, opts, None, Some(gives));
-        let opts = ScanOptions::for_root(&theirs, hbsync_fileio::HashAlgorithm::Blake3);
-        let mut db = StateDb::open_in_memory()?;
-        let mut observer = LocalObserver::watching(&theirs, opts, None, Some(takes));
-        let asked = Arc::new(AtomicUsize::new(0));
-        observer.journal = Some(Box::new(AgingJournal {
-            clock: ClockJournal(Instant::now()),
-            old: Arc::new(AtomicBool::new(true)),
-            asked: Arc::clone(&asked),
-        }));
-        let (_tx, rx) = channel();
-        observer.watcher.as_mut().ok_or("no watcher")?.rx = rx;
-        let quiet = Debounce {
-            quiet: Duration::from_millis(50),
-            max_delay: Duration::from_secs(1),
-        };
-        let stored = |db: &mut StateDb| db.read(|s| s.get_kv(keys::JOURNAL_CURSOR));
-        db.write(|s| s.folder().set_kv(keys::JOURNAL_CURSOR, "start-up's"))?;
-
-        // Getting old: one is taken; the giving thread handles something meanwhile.
         observer.aging_due = Instant::now();
         assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
-        assert!(observer.settling.is_some() && observer.unsaved);
-        feeds.0.handled.fetch_add(1, Ordering::Relaxed);
-        std::thread::sleep(quiet.quiet * 2);
-        assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
-        // Given up: nothing stored, nothing taken again, no poll asked for.
-        assert_eq!(stored(&mut db)?.as_deref(), Some("start-up's"));
-        assert!(!observer.unsaved && observer.settling.is_none());
-        assert_eq!(observer.deadline(), None);
-        assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
-
-        // Asked again later, that thread idle: stored.
-        observer.aging_due = Instant::now();
-        let until = Instant::now() + Duration::from_secs(10);
-        while stored(&mut db)?.as_deref() == Some("start-up's") {
-            assert!(Instant::now() < until, "never replaced");
-            assert!(observer.poll(&mut db, Duration::ZERO, quiet)?.is_none());
-            std::thread::sleep(quiet.quiet);
-        }
-        assert_eq!(asked.load(Ordering::SeqCst), 2);
-        drop(main);
+        assert_eq!(stored(&mut db)?, None);
+        assert_eq!(asked.load(Ordering::SeqCst), 3, "not asked about none");
         Ok(())
     }
 
     /// A journal whose positions get old ([`ChangeJournal::ages`]) when `old` says, counting
-    /// how often it is asked.
+    /// how often it is asked; read from, it names the root and has been read "up to", unless
+    /// it isn't `readable`.
     #[derive(Debug)]
     struct AgingJournal {
-        clock: ClockJournal,
+        root: PathBuf,
         old: Arc<AtomicBool>,
         asked: Arc<AtomicUsize>,
+        readable: Arc<AtomicBool>,
     }
 
     impl ChangeJournal for AgingJournal {
         fn now(&mut self) -> Result<String, hbsync_platform::journal::JournalError> {
-            self.clock.now()
+            Ok("now".into())
         }
         fn since(
             &mut self,
-            cursor: &str,
+            _: &str,
         ) -> Result<hbsync_platform::journal::JournalDelta, hbsync_platform::journal::JournalError>
         {
-            self.clock.since(cursor)
+            if !self.readable.load(Ordering::SeqCst) {
+                return Err(hbsync_platform::journal::JournalError::Unusable(
+                    "passed by".into(),
+                ));
+            }
+            Ok(hbsync_platform::journal::JournalDelta {
+                touched: vec![hbsync_platform::journal::Touched::Dir(self.root.clone())],
+                rescan_all: false,
+                cursor: "read up to".into(),
+            })
         }
         fn ages(&self) -> bool {
             true

@@ -54,18 +54,14 @@ pub fn catch_up<J: ChangeJournal + ?Sized>(
     };
     let reason = match stored {
         None => "no stored journal position".to_owned(),
-        Some(cursor) => match journal.since(&cursor) {
-            Ok(delta) if !delta.rescan_all => {
-                let dirs = resolve_touched(db, root, &delta.touched)?;
-                let report = rescan_dirs(db, root, &dirs, opts)?;
-                db.write(|s| s.folder().set_kv(keys::JOURNAL_CURSOR, &delta.cursor))?;
+        Some(cursor) => match replay(db, root, journal, &cursor, opts)? {
+            Ok((report, dirs)) => {
                 return Ok(CatchUp {
-                    tier: Tier::Journal { dirs: dirs.len() },
+                    tier: Tier::Journal { dirs },
                     report,
                 });
             }
-            Ok(_) => "journal asked for a full rescan".to_owned(),
-            Err(e) => e.to_string(),
+            Err(why) => why,
         },
     };
     // Position first: anything that changes during the walk is replayed next time.
@@ -78,6 +74,29 @@ pub fn catch_up<J: ChangeJournal + ?Sized>(
     Ok(CatchUp {
         tier: Tier::FullWalk { reason },
         report,
+    })
+}
+
+/// Replays the journal from the stored position `cursor`: the folders it names are rescanned
+/// (how many), then the position it read up to is stored, in that order, so the stored
+/// position never passes a change that isn't recorded. Where the journal can't vouch for
+/// what came since `cursor` (why), nothing is rescanned or stored.
+pub(crate) fn replay<J: ChangeJournal + ?Sized>(
+    db: &mut StateDb,
+    root: &Path,
+    journal: &mut J,
+    cursor: &str,
+    opts: &ScanOptions,
+) -> Result<Result<(ScanReport, usize), String>, StateError> {
+    Ok(match journal.since(cursor) {
+        Ok(delta) if !delta.rescan_all => {
+            let dirs = resolve_touched(db, root, &delta.touched)?;
+            let report = rescan_dirs(db, root, &dirs, opts)?;
+            db.write(|s| s.folder().set_kv(keys::JOURNAL_CURSOR, &delta.cursor))?;
+            Ok((report, dirs.len()))
+        }
+        Ok(_) => Err("journal asked for a full rescan".to_owned()),
+        Err(e) => Err(e.to_string()),
     })
 }
 

@@ -56,8 +56,9 @@ pub trait ChangeJournal: std::fmt::Debug + Send {
     fn ages(&self) -> bool {
         false
     }
-    /// Whether `cursor` should be given up for a newer position now, asked now and then
-    /// while the folder is quiet, of a journal that [`ages`](ChangeJournal::ages).
+    /// Whether `cursor` is getting old: time to read on from it and keep the position read
+    /// up to. Asked now and then while the folder is quiet, of a journal that
+    /// [`ages`](ChangeJournal::ages).
     fn aging(&mut self, cursor: &str) -> bool {
         let _ = cursor;
         false
