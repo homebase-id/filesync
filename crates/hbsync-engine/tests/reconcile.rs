@@ -4910,8 +4910,8 @@ fn read_only_one_left_out_for_its_name_makes_no_conflict_copy_meanwhile() {
 fn read_only_a_folder_left_out_for_its_name_makes_no_conflict_copy_in_it() {
     let low = [1, 2, 3, 4].map(|n| NodeId(Uuid::from_u128(n)));
     let high = [4, 3, 2, 1].map(|n| NodeId(Uuid::from_u128(u128::MAX - n)));
-    for ids in [low, high] {
-        a_folder_left_out_makes_no_conflict_copy_in_it(ids);
+    for order in [low, high] {
+        a_folder_left_out_makes_no_conflict_copy_in_it(order);
     }
 }
 
