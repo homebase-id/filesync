@@ -919,8 +919,12 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   `status` is odin-core's `LatestTransferStatus`: `delivered` (`versionTag` the version the
   write gave their file: the one sent for a change, another for a new file),
   `recipientIdentityReturnedVersionTagMismatch` (their file changed since: nothing written),
-  `recipientIdentityReturnedInvalidKeyHeader` (the key header, above; also one sealed to a
-  key their drive no longer has, or an IV not rotated), `recipientIdentityReturnedAccessDenied`,
+  `recipientIdentityReturnedInvalidKeyHeader` (the key header, above, or an IV not rotated),
+  `recipientIdentityReturnedSealedToUnknownKey` (sealed to a key their drive no longer has,
+  e.g. after it was made Private; told apart from the one before from odin-core PR #2360,
+  merged 2026-12-20, which also has the sending server forget its copy of their drive's keys
+  then; **[verified]** odin-core `OutboxWorkerBase`, not seen live; the client takes the two
+  alike: their drive's key read again, the change sent again), `recipientIdentityReturnedAccessDenied`,
   `recipientIdentityReturnedBadRequest`; with `willRetry: true` the outbox tries again by
   itself (their server not answering, out of storage). **[verified]** live for the first
   three, the rest in `OutboxWorkerBase`. `GET …/by-gtid/{gtid}/send-status?sentVersionTag=`
