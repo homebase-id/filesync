@@ -688,7 +688,11 @@ impl PeerRemote {
             sent.global_transit_id,
             told.status
         );
-        if told.is("recipientIdentityReturnedInvalidKeyHeader") {
+        // Sealed to a key their drive no longer has is told apart from another key header
+        // refusal from odin-core #2360 on; either is a key read again and the change sent again.
+        if told.is("recipientIdentityReturnedInvalidKeyHeader")
+            || told.is("recipientIdentityReturnedSealedToUnknownKey")
+        {
             return Ok(Became::NotTaken);
         }
         let didnt_take = || {
@@ -913,10 +917,15 @@ mod tests {
             Some(Uuid::from_u128(9))
         );
         assert_eq!(landed("Delivered", None), None);
-        assert!(matches!(
-            told("recipientIdentityReturnedInvalidKeyHeader", None),
-            Ok(Became::NotTaken)
-        ));
+        for status in [
+            "recipientIdentityReturnedInvalidKeyHeader",
+            "recipientIdentityReturnedSealedToUnknownKey",
+        ] {
+            assert!(
+                matches!(told(status, None), Ok(Became::NotTaken)),
+                "{status}"
+            );
+        }
         assert!(matches!(
             told("recipientIdentityReturnedVersionTagMismatch", None),
             Err(RemoteError::VersionMismatch)
@@ -1400,10 +1409,12 @@ mod tests {
             let said = told(status);
             assert!(matches!(said, Err(RemoteError::Fatal(_))), "{status}");
         }
-        assert!(matches!(
-            told("recipientIdentityReturnedInvalidKeyHeader"),
-            Ok(Became::NotTaken)
-        ));
+        for status in [
+            "recipientIdentityReturnedInvalidKeyHeader",
+            "recipientIdentityReturnedSealedToUnknownKey",
+        ] {
+            assert!(matches!(told(status), Ok(Became::NotTaken)), "{status}");
+        }
         Ok(())
     }
 
