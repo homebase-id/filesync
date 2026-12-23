@@ -1726,7 +1726,6 @@ dependencies = [
  "ignore",
  "notify",
  "proptest",
- "serde",
  "tempfile",
  "thiserror 2.0.21",
 ]

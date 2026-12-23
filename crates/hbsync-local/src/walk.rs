@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hbsync_platform::{EntryKind, LocalMeta, RelPath};
-use hbsync_types::activity::Tally;
+use hbsync_types::activity::OnDisk;
 
 use hbsync_platform::listdir::{DirItem, list_dir};
 
@@ -43,20 +43,6 @@ pub enum SkipReason {
     Junk,
     /// Matched by the user's ignore rules: kept on this device only.
     Ignored,
-}
-
-/// A sync folder on disk, counted ([`count`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-pub struct OnDisk {
-    /// What syncs: the files and folders the filter lets through.
-    pub syncs: Tally,
-    /// Left out by the built-in junk list or the user's ignore rules, each with what is in
-    /// it counted as one.
-    pub ignored: u64,
-    /// What never syncs: links, devices, names the drive doesn't take.
-    pub unsyncable: u64,
-    /// Folders that couldn't be listed: what is in them isn't counted.
-    pub unreadable: u64,
 }
 
 /// What is below `root` now, counted as a scan with `filter` would see it: one listing per
@@ -330,6 +316,7 @@ impl Iterator for Walker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hbsync_types::activity::Tally;
     use std::fs;
 
     fn entries(root: &Path) -> Vec<String> {
