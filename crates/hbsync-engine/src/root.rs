@@ -649,23 +649,15 @@ impl AccountReader {
             return Ok(None);
         };
         let outside: Vec<NodeId> = if folder.top.is_root() {
-            let tops = folders
-                .iter()
-                .filter(|f| f.kind != Some(FolderKind::Main))
-                .map(|f| f.top);
-            let scope = crate::scope::Scope::on_device(folder.top, tops);
-            scope.outside.into_iter().collect()
+            let main = crate::scope::Scope::main();
+            let main = main.with_tops(crate::scope::Scope::beside_main(&folders));
+            main.outside.into_iter().collect()
         } else {
             Vec::new()
         };
         self.db
             .read_folder(folder.id, |s| s.counted(&outside))
             .map(Some)
-    }
-
-    /// The files in the account's Recently deleted, counted.
-    pub fn removed_files(&mut self) -> Result<u64, StateError> {
-        self.db.read(|s| s.removed_files())
     }
 
     /// The name the drive's `node` has, live, as the mirror has it.

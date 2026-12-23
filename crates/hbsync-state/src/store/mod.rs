@@ -620,9 +620,9 @@ impl<'a> ReadTx<'a> {
         Ok(n as u64)
     }
 
-    /// Two counts in one row, as [`ReadTx::count`].
-    fn count2(&self, sql: &str) -> Result<(u64, u64)> {
-        Ok(self.prep(sql)?.query_row([], |r| {
+    /// Two counts in one row, as [`ReadTx::count`], with the SQL's `params`.
+    fn count2(&self, sql: &str, params: impl rusqlite::Params) -> Result<(u64, u64)> {
+        Ok(self.prep(sql)?.query_row(params, |r| {
             Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
         })?)
     }

@@ -38,7 +38,7 @@ pub mod walk;
 pub use drive::Drive;
 pub use engine::{Engine, EngineConfig, StartupReport, SyncReport, valid_desktop_name};
 pub use error::EngineError;
-pub use folder::FolderCtx;
+pub use folder::{FolderCtx, probe_case_insensitive};
 pub use plan::{
     Against, Agreement, BaseExtra, Conflict, Coverage, DeleteGuard, DriveVersion, Guarding, Input,
     Masking, Op, Options, Plan, Requirement,

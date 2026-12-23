@@ -134,8 +134,9 @@ fn ensure_state_dir(root: &Path) -> PathBuf {
 }
 
 /// Probes the volume of the sync root, inside the client's own state folder so nothing shows
-/// up in the user's tree. Falls back to the OS default.
-fn probe_case_insensitive(root: &Path) -> bool {
+/// up in the user's tree: a file made there and removed. Falls back to the OS default. What
+/// [`FolderCtx::new`] finds, for one who needs it alone (a count of the folder by its rules).
+pub fn probe_case_insensitive(root: &Path) -> bool {
     let dir = ensure_state_dir(root);
     match hbsync_platform::fskind::probe_case_sensitive(&dir) {
         Ok(sensitive) => !sensitive,

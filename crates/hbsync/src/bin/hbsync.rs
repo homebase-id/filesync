@@ -251,7 +251,7 @@ fn run(command: Command) -> Res<ExitCode> {
                 let counts = hbsync_app::counts::count(&paths, &s);
                 match json {
                     true => println!("{}", serde_json::to_string_pretty(&counts)?),
-                    false => print_counts(&s, &counts),
+                    false => print_counts(&counts),
                 }
             }
             Some(s) if json => println!("{}", serde_json::to_string_pretty(&s)?),
@@ -884,18 +884,13 @@ fn print_status(status: &DaemonStatus) {
 }
 
 /// `hbsync status --counts`: each folder's counts, then each account's Recently deleted.
-fn print_counts(status: &DaemonStatus, counts: &hbsync_app::counts::Counts) {
-    for (folder, counted) in status.folders.iter().zip(&counts.folders) {
-        for line in counted.lines(&folder.what()) {
-            println!("{line}");
-        }
+fn print_counts(counts: &hbsync_app::counts::Counts) {
+    for line in counts.folders.iter().flat_map(|f| f.lines()) {
+        println!("{line}");
     }
     for deleted in &counts.recently_deleted {
-        println!(
-            "Recently deleted ({}): {} files",
-            deleted.identity,
-            words::count(deleted.files)
-        );
+        let files = words::counted(deleted.files, "file");
+        println!("Recently deleted ({}): {files}", deleted.identity);
     }
 }
 

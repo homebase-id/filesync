@@ -140,7 +140,7 @@ impl ReadTx<'_> {
     /// (the index `removed_folders`), and what is live below them (hardly ever any). Each node
     /// is taken once (one parent).
     fn taken_files(&self) -> Result<(u64, u64)> {
-        self.count2(&TAKEN_FILES)
+        self.count2(&TAKEN_FILES, [])
     }
 
     /// [`ReadTx::pending_file_deletes`] of the nodes of held deletes out of the dirty set
@@ -155,11 +155,14 @@ impl ReadTx<'_> {
     /// Synced files among the nodes `from` (`<table> d WHERE ...`) that are gone locally, and
     /// those gone remotely, in one pass.
     fn file_deletes(&self, from: &str) -> Result<(u64, u64)> {
-        self.count2(&format!(
-            "SELECT coalesce(sum({GONE_LOCALLY}), 0), coalesce(sum({GONE_REMOTELY}), 0) \
+        self.count2(
+            &format!(
+                "SELECT coalesce(sum({GONE_LOCALLY}), 0), coalesce(sum({GONE_REMOTELY}), 0) \
              FROM (SELECT d.id FROM {from}) d \
              CROSS JOIN base b ON b.folder = $F AND b.id = d.id"
-        ))
+            ),
+            [],
+        )
     }
 
     /// What a confirmed delete of dirty `node` covers of the

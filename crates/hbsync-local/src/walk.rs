@@ -46,7 +46,7 @@ pub enum SkipReason {
 }
 
 /// A sync folder on disk, counted ([`count`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct OnDisk {
     /// What syncs: the files and folders the filter lets through.
     pub syncs: Tally,

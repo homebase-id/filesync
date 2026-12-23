@@ -443,13 +443,9 @@ impl Engine {
         if self.part != Part::Main {
             return Ok(());
         }
-        let tops: Vec<NodeId> = self.db.read(|s| {
-            Ok(s.folders()?
-                .iter()
-                .filter(|f| f.kind != Some(FolderKind::Main))
-                .map(|f| f.top)
-                .collect())
-        })?;
+        let tops: Vec<NodeId> = self
+            .db
+            .read(|s| Ok(Scope::beside_main(&s.folders()?).collect()))?;
         let outside: std::collections::BTreeSet<NodeId> =
             self.given.outside.iter().copied().chain(tops).collect();
         if outside == self.cfg.folder.scope.outside {

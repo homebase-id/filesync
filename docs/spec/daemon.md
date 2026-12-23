@@ -1417,8 +1417,11 @@ the state DB couldn't be read, e.g. a daemon of the version before still runs af
 update). After the folders, each account's Recently deleted is counted (files). `--json`
 gives the same as numbers: `folders[]` with `here` (`syncs`, `ignored`, `unsyncable`,
 `unreadable`), `recorded` (`scanned`, `synced`, `cloud`, `waiting`) and `problems`, and
-`recently_deleted[]`. It costs a walk of every folder and a few counting queries; the
-daemon does nothing for it but answer its status. It tells that the counts agree, not that
+`recently_deleted[]`, each folder with `what` (its part of the drive, as the status names
+it). It costs a walk of every folder, a probe file made and removed in each folder's
+`.hbsync` (whether names differ by case there, which the rules go by: as each start of its
+engine probes) and a few counting queries; the daemon does nothing for it but answer its
+status. It tells that the counts agree, not that
 the client's copy of the drive is the drive: only the server can say that.
 
 **A browser on another computer** (`--paste`; filesync #409). The owner's answer comes back

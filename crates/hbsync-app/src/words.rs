@@ -439,9 +439,14 @@ pub fn held_deletes(
 
 /// "1 item", "1,200 items".
 fn items(n: u64) -> String {
+    counted(n, "item")
+}
+
+/// `n` of what `one` names, its thousands grouped: "1 file", "1,200 files".
+pub fn counted(n: u64, one: &str) -> String {
     match n {
-        1 => "1 item".into(),
-        n => format!("{} items", count(n)),
+        1 => format!("1 {one}"),
+        n => format!("{} {one}s", count(n)),
     }
 }
 

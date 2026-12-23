@@ -403,6 +403,11 @@ pub(super) fn holdings(s: &ReadTx<'_>) -> Result<Holdings, StateError> {
 
 /// Recently deleted, as the account's DB answers for reading only ([`AccountReader`]).
 impl AccountReader {
+    /// The files in Recently deleted, counted.
+    pub fn removed_files(&mut self) -> Result<u64, StateError> {
+        self.db.read(|s| s.removed_files())
+    }
+
     /// Recently deleted's newest deletes with their counts, and its summary ([`deletes`]).
     pub fn deletes(
         &mut self,
