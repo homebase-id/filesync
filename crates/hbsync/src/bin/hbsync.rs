@@ -206,6 +206,10 @@ fn main() -> ExitCode {
 }
 
 /// Says the daemon isn't running: exit status 3.
+/// `hbsync status --counts`' exit status when a folder's counts don't match (they differ,
+/// items wait, or they can't be compared): a script's check.
+const COUNTS_DIFFER: u8 = 4;
+
 fn not_running() -> ExitCode {
     println!("The daemon isn't running (`hbsync start` starts it).");
     ExitCode::from(3)
@@ -252,6 +256,9 @@ fn run(command: Command) -> Res<ExitCode> {
                 match json {
                     true => println!("{}", serde_json::to_string_pretty(&counts)?),
                     false => print_counts(&counts),
+                }
+                if !counts.all_match() {
+                    return Ok(ExitCode::from(COUNTS_DIFFER));
                 }
             }
             Some(s) if json => println!("{}", serde_json::to_string_pretty(&s)?),
@@ -889,7 +896,10 @@ fn print_counts(counts: &hbsync_app::counts::Counts) {
         println!("{line}");
     }
     for deleted in &counts.recently_deleted {
-        let files = words::counted(deleted.files, "file");
+        let files = match deleted.files {
+            Some(files) => words::counted(files, "file"),
+            None => "not counted (its sync state can't be read)".to_owned(),
+        };
         println!("Recently deleted ({}): {files}", deleted.identity);
     }
 }

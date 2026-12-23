@@ -11,8 +11,6 @@ use crate::Result;
 /// A folder's rows, counted ([`ReadTx::counted`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counted {
-    /// What the last observation saw on disk (`local`).
-    pub seen: Tally,
     /// What both sides last agreed on (`base`).
     pub synced: Tally,
     /// What is live in the folder's part of the drive (the mirror).
@@ -32,29 +30,46 @@ impl ReadTx<'_> {
     /// folder's top (not the top itself), without the drive's folders `outside` and what is
     /// in them: the parts of the drive other folders hold (sync semantics §12), which the
     /// caller names. A node whose place isn't known (its folder gone from the drive) is in no
-    /// folder's count. `base` is counted from its index alone; `local` has none with the
-    /// kind, and is read whole.
+    /// folder's count; on another identity's drive, one whose folder isn't shared is at the
+    /// top, as the folder shows it (§13). `base` is counted from its index alone.
     pub fn counted(&self, outside: &[NodeId]) -> Result<Counted> {
-        let rows = |table: &str| {
-            let sql = format!("SELECT {FILES_AND_FOLDERS} FROM {table} WHERE folder = $F");
-            self.count2(&sql, []).map(tally)
-        };
         Ok(Counted {
-            seen: rows("local")?,
-            synced: rows("base")?,
+            synced: self.rows("base")?,
             drive: self.drive_below(self.coords()?.top, outside)?,
             waiting: self.pending_count()?,
         })
     }
 
+    /// What the folder's last observation saw on disk (`local`), counted. No index holds a
+    /// row's kind: the folder's rows are read whole (some 120 bytes each), so this is asked
+    /// only where it has something to tell.
+    pub fn scanned(&self) -> Result<Tally> {
+        self.rows("local")
+    }
+
+    /// The folder's files and folders in `table`.
+    fn rows(&self, table: &str) -> Result<Tally> {
+        let sql = format!("SELECT {FILES_AND_FOLDERS} FROM {table} WHERE folder = $F");
+        self.count2(&sql, []).map(tally)
+    }
+
     /// The mirror's nodes below `top`, counted, without `outside` and what is in them. Walked
     /// from the top down by the mirror's index of parents: a cycle, which nothing reaches
-    /// from a top outside it, ends at the node it began with (`UNION`).
+    /// from a top outside it, ends at the node it began with (`UNION`). On another
+    /// identity's drive the walk also begins at each folder the picture lacks
+    /// ([`ReadTx::lacking`]): what is in one is at the top there ([`ReadTx::seen`]).
     fn drive_below(&self, top: NodeId, outside: &[NodeId]) -> Result<Tally> {
         // (Each `?` is numbered after `?1`, the top's.)
         let left_out = vec!["?"; outside.len()].join(", ");
+        let lacking = match self.shared()? {
+            true => self.lacking()?,
+            false => [].into(),
+        };
+        let lacking: Vec<String> = lacking.iter().map(i64::to_string).collect();
+        let lacking = lacking.join(", ");
         let sql = format!(
             "WITH RECURSIVE sub(id) AS (SELECT {ID_OF} \
+               UNION SELECT id FROM nodes WHERE id IN ({lacking}) \
                UNION SELECT m.id FROM remote m JOIN sub ON m.parent = sub.id \
                WHERE m.id NOT IN (SELECT id FROM nodes WHERE uuid IN ({left_out}))) \
              SELECT {FILES_AND_FOLDERS} FROM remote \

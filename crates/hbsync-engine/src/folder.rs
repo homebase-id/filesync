@@ -133,8 +133,8 @@ fn ensure_state_dir(root: &Path) -> PathBuf {
     dir
 }
 
-/// Whether names differ by case alone on this OS' usual volumes: what a folder whose volume
-/// can't be probed is taken for, and one whose engine hasn't said yet.
+/// Whether names that differ by case alone are one name on this OS' usual volumes: what a
+/// folder whose volume can't be probed is taken for, and one whose engine hasn't said yet.
 pub const CASE_INSENSITIVE_OS: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Probes the volume of the sync root, inside the client's own state folder so nothing shows

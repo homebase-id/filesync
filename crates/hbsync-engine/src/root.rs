@@ -10,7 +10,7 @@ use hbsync_local::{Marker, layout};
 use hbsync_remote::ErrorClass;
 use hbsync_state::{Counted, FolderKind, FolderRow, Reader, StateDb, StateError, Unusable, keys};
 use hbsync_types::NodeId;
-use hbsync_types::activity::Synced;
+use hbsync_types::activity::{Synced, Tally};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RootError {
@@ -658,6 +658,16 @@ impl AccountReader {
         self.db
             .read_folder(folder.id, |s| s.counted(&outside))
             .map(Some)
+    }
+
+    /// What the last scan of the folder synced at `path` saw there, counted
+    /// ([`hbsync_state::ReadTx::scanned`]: its rows read whole); `None` where the DB has no
+    /// folder at `path`.
+    pub fn scanned(&mut self, path: &Path) -> Result<Option<Tally>, StateError> {
+        let Some(folder) = self.folder_at(path)? else {
+            return Ok(None);
+        };
+        self.db.read_folder(folder.id, |s| s.scanned()).map(Some)
     }
 
     /// The name the drive's `node` has, live, as the mirror has it.

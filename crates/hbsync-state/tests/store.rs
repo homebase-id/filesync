@@ -2682,12 +2682,12 @@ fn a_folders_rows_are_counted_in_its_part_of_the_drive() -> R {
     assert_eq!(
         main.read(|s| s.counted(&[docs_top, desk_top]))?,
         Counted {
-            seen: tally(2, 1),
             synced: tally(1, 1),
             drive: tally(2, 1),
             waiting: 1,
         }
     );
+    assert_eq!(main.read(|s| s.scanned())?, tally(2, 1));
     // With nothing left out, everything that reaches the top: the other folders' too.
     assert_eq!(main.read(|s| s.counted(&[]))?.drive, tally(5, 4));
     // Documents: what is below its top, the top itself not counted.
@@ -2700,5 +2700,20 @@ fn a_folders_rows_are_counted_in_its_part_of_the_drive() -> R {
         }
     );
     assert_eq!(main.read(|s| s.removed_files())?, 1);
+
+    // Another identity's drive: what lies in a folder that isn't shared is at the top there,
+    // and counted; on the account's own drive such a node is in no folder's count (above).
+    let mut theirs = StateDb::open_in_memory()?;
+    let unshared = NodeId::new();
+    let x = node(unshared, "X", folder);
+    theirs.write(|s| {
+        let a = s.account();
+        a.set_shared(true)?;
+        a.put_mirror(&x)?;
+        a.put_mirror(&node(x.node, "in-x.txt", file))?;
+        a.put_mirror(&node(unshared, "beside-x.txt", file))?;
+        a.put_mirror(&node(NodeId::ROOT, "top.txt", file))
+    })?;
+    assert_eq!(theirs.read(|s| s.counted(&[]))?.drive, tally(3, 1));
     Ok(())
 }

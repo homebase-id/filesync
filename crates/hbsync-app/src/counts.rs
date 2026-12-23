@@ -25,11 +25,18 @@ pub struct Counts {
     pub recently_deleted: Vec<DeletedCount>,
 }
 
-/// The files in an account's Recently deleted.
+impl Counts {
+    /// Whether every folder's counts match.
+    pub fn all_match(&self) -> bool {
+        self.folders.iter().all(|f| f.verdict == Verdict::Match)
+    }
+}
+
+/// The files in an account's Recently deleted; `None`: its state DB can't be read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeletedCount {
     pub identity: Identity,
-    pub files: u64,
+    pub files: Option<u64>,
 }
 
 /// One synced folder, counted.
@@ -42,6 +49,8 @@ pub struct FolderCounts {
     pub sharer: Option<Identity>,
     /// Which part of the drive it holds, as the status names it ([`FolderStatus::what`]).
     pub what: String,
+    /// What the counts come to ([`FolderCounts::new`] works it out).
+    pub verdict: Verdict,
     /// What is in the folder now; `None`: its ignore rules can't be read.
     pub here: Option<OnDisk>,
     /// What the state DB has of it; `None`: it can't be read.
@@ -54,8 +63,6 @@ pub struct FolderCounts {
 /// A folder as the account's state DB has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct OnRecord {
-    /// What the last scan saw in the folder.
-    pub scanned: Tally,
     /// What both sides last agreed on.
     pub synced: Tally,
     /// What is live in the folder's part of the drive, what this computer's rules leave
@@ -63,44 +70,64 @@ pub struct OnRecord {
     pub cloud: Tally,
     /// Items still to sync, as the status counts them.
     pub waiting: u64,
+    /// What the last scan saw in the folder: read only where the folder now doesn't count
+    /// as what is in sync does (the scan's rows are read whole for it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scanned: Option<Tally>,
 }
 
 /// What a folder's counts come to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Verdict {
-    /// The folder here, what is in sync and its part of the cloud count the same, with
-    /// nothing waiting and nothing left uncounted.
+    /// The folder here, what is in sync and its part of the cloud count the same, and
+    /// nothing waits.
     Match,
-    /// They don't, `waiting` items still to sync.
-    Differ { waiting: u64 },
-    /// A count is missing.
+    /// They count the same, but items are still to sync (a file changed in place, a delete
+    /// to review).
+    Waiting,
+    /// They don't count the same.
+    Differ,
+    /// A count is missing, or short: folders here couldn't be listed.
     Unknown,
 }
 
 impl FolderCounts {
-    pub fn verdict(&self) -> Verdict {
-        let (Some(here), Some(r)) = (&self.here, &self.recorded) else {
-            return Verdict::Unknown;
+    /// The folder `f` with its counts, and what they come to.
+    fn new(
+        f: &FolderStatus,
+        here: Option<OnDisk>,
+        recorded: Option<OnRecord>,
+        problems: Vec<String>,
+    ) -> FolderCounts {
+        let verdict = match (&here, &recorded) {
+            (Some(here), Some(r)) if here.unreadable == 0 => {
+                let same = here.syncs == r.synced && r.cloud == r.synced;
+                match (same, r.waiting) {
+                    (true, 0) => Verdict::Match,
+                    (true, _) => Verdict::Waiting,
+                    (false, _) => Verdict::Differ,
+                }
+            }
+            _ => Verdict::Unknown,
         };
-        let same = here.syncs == r.synced && r.cloud == r.synced;
-        match same && here.unreadable == 0 && r.waiting == 0 {
-            true => Verdict::Match,
-            false => Verdict::Differ { waiting: r.waiting },
+        FolderCounts {
+            identity: f.identity.clone(),
+            path: f.path.clone(),
+            sharer: f.sharer.clone(),
+            what: f.what(),
+            verdict,
+            here,
+            recorded,
+            problems,
         }
-    }
-
-    pub fn matches(&self) -> bool {
-        self.verdict() == Verdict::Match
     }
 
     /// The counts as `hbsync status --counts` prints them.
     pub fn lines(&self) -> Vec<String> {
         let tally = |t: Tally| {
-            let (files, folders) = (
-                words::counted(t.files, "file"),
-                words::counted(t.folders, "folder"),
-            );
-            format!("{files}, {folders}")
+            let files = words::counted(t.files, "file");
+            format!("{files}, {}", words::counted(t.folders, "folder"))
         };
         let cloud = match &self.sharer {
             Some(sharer) => format!("shared by {sharer}:"),
@@ -120,13 +147,11 @@ impl FolderCounts {
             rows.iter()
                 .map(|(label, t)| format!("  {label:width$} {}", tally(*t))),
         );
-        if let (Some(here), Some(r)) = (&self.here, &self.recorded)
-            && here.syncs != r.scanned
+        let scanned = self.recorded.and_then(|r| r.scanned);
+        if let (Some(here), Some(scanned)) = (&self.here, scanned)
+            && here.syncs != scanned
         {
-            out.push(format!(
-                "  the last scan saw {} here: it is scanned again as it changes",
-                tally(r.scanned)
-            ));
+            out.push(format!("  the last scan saw {} here", tally(scanned)));
         }
         if let Some(here) = &self.here {
             let mut left_out = Vec::new();
@@ -138,7 +163,8 @@ impl FolderCounts {
             }
             if here.unsyncable > 0 {
                 left_out.push(format!(
-                    "{} that never sync (links, special files)",
+                    "{} that can't sync (links, special files, names your Homebase cloud \
+                     doesn't take)",
                     words::count(here.unsyncable)
                 ));
             }
@@ -153,13 +179,13 @@ impl FolderCounts {
             }
         }
         out.extend(self.problems.iter().map(|why| format!("  {why}")));
-        out.push(match self.verdict() {
+        let waiting = self.recorded.map_or(0, |r| r.waiting);
+        let not_synced = || format!("{} not synced yet", words::counted(waiting, "item"));
+        out.push(match self.verdict {
             Verdict::Match => "  The counts match.".to_owned(),
-            Verdict::Differ { waiting: 0 } => "  The counts differ.".to_owned(),
-            Verdict::Differ { waiting } => format!(
-                "  The counts differ: {} not synced yet.",
-                words::counted(waiting, "item")
-            ),
+            Verdict::Waiting => format!("  The counts match, with {}.", not_synced()),
+            Verdict::Differ if waiting > 0 => format!("  The counts differ: {}.", not_synced()),
+            Verdict::Differ => "  The counts differ.".to_owned(),
             Verdict::Unknown => "  The counts can't be compared.".to_owned(),
         });
         out
@@ -175,17 +201,17 @@ pub fn count(paths: &Paths, status: &DaemonStatus) -> Counts {
         .iter()
         .map(|f| folder(paths, status, f))
         .collect();
+    let deleted = |identity: &Identity| -> Option<u64> {
+        let db = paths.account_db(identity);
+        let mut reader = AccountReader::open(&db, identity).ok()??;
+        reader.removed_files().ok()
+    };
     let recently_deleted = status
         .accounts
         .iter()
-        .filter_map(|a| {
-            let db = paths.account_db(&a.identity);
-            let mut reader = AccountReader::open(&db, &a.identity).ok()??;
-            let files = reader.removed_files().ok()?;
-            Some(DeletedCount {
-                identity: a.identity.clone(),
-                files,
-            })
+        .map(|a| DeletedCount {
+            identity: a.identity.clone(),
+            files: deleted(&a.identity),
         })
         .collect();
     Counts {
@@ -229,37 +255,37 @@ pub fn folder_at(db: &Path, f: &FolderStatus, main: Option<&Path>) -> FolderCoun
             None
         }
     };
-    let recorded = match recorded(db, f) {
+    let recorded = match recorded(db, f, here.as_ref()) {
         Ok(recorded) => Some(recorded),
         Err(why) => {
             problems.push(format!("its sync state can't be read: {why}"));
             None
         }
     };
-    FolderCounts {
-        identity: f.identity.clone(),
-        path: f.path.clone(),
-        sharer: f.sharer.clone(),
-        what: f.what(),
-        here,
-        recorded,
-        problems,
-    }
+    FolderCounts::new(f, here, recorded, problems)
 }
 
-/// The folder as the state DB at `db` has it.
-fn recorded(db: &Path, f: &FolderStatus) -> Result<OnRecord, String> {
-    let counted = AccountReader::open(db, &f.identity)
+/// The folder as the state DB at `db` has it; what its last scan saw only where `here`,
+/// the folder now, doesn't count as what is in sync does.
+fn recorded(db: &Path, f: &FolderStatus, here: Option<&OnDisk>) -> Result<OnRecord, String> {
+    let mut reader = AccountReader::open(db, &f.identity)
         .map_err(|e| e.to_string())?
-        .ok_or("it has none yet")?
+        .ok_or("it has none yet")?;
+    let counted = reader
         .counted(&f.path)
         .map_err(|e| e.to_string())?
         .ok_or("the folder isn't in it")?;
+    let scanned = match here {
+        Some(here) if here.syncs != counted.synced => {
+            reader.scanned(&f.path).map_err(|e| e.to_string())?
+        }
+        _ => None,
+    };
     Ok(OnRecord {
-        scanned: counted.seen,
         synced: counted.synced,
         cloud: counted.drive,
         waiting: counted.waiting,
+        scanned,
     })
 }
 
@@ -268,30 +294,21 @@ mod tests {
     use super::*;
 
     fn counts(here: Tally, recorded: OnRecord) -> FolderCounts {
-        FolderCounts {
-            identity: Identity::new("anna.example.com"),
-            path: PathBuf::from("/home/anna/Homebase"),
-            sharer: None,
-            what: "anna.example.com".to_owned(),
-            here: Some(OnDisk {
-                syncs: here,
-                ..OnDisk::default()
-            }),
-            recorded: Some(recorded),
-            problems: Vec::new(),
-        }
+        let anna = Identity::new("anna.example.com");
+        let folder = FolderStatus::new(&anna, Path::new("/home/anna/Homebase"));
+        let here = OnDisk {
+            syncs: here,
+            ..OnDisk::default()
+        };
+        FolderCounts::new(&folder, Some(here), Some(recorded), Vec::new())
     }
 
     fn tally(files: u64, folders: u64) -> Tally {
         Tally { files, folders }
     }
 
-    fn status_of(identity: &Identity, path: &Path) -> DaemonStatus {
-        DaemonStatus {
-            version: String::new(),
-            accounts: Vec::new(),
-            folders: vec![FolderStatus::new(identity, path)],
-        }
+    fn last_line(counts: &FolderCounts) -> String {
+        counts.lines().pop().unwrap_or_default()
     }
 
     /// The counts match when the folder here, what is in sync and its part of the cloud
@@ -299,63 +316,78 @@ mod tests {
     #[test]
     fn the_counts_say_whether_they_match() {
         let same = OnRecord {
-            scanned: tally(1200, 1),
             synced: tally(1200, 1),
             cloud: tally(1200, 1),
             waiting: 0,
+            scanned: None,
         };
         let matching = counts(tally(1200, 1), same);
-        assert!(matching.matches());
+        assert_eq!(matching.verdict, Verdict::Match);
+        let what = matching.what.clone();
         assert_eq!(
             matching.lines(),
             [
-                "anna.example.com: /home/anna/Homebase",
+                format!("{what}: /home/anna/Homebase").as_str(),
                 "  on this computer:       1,200 files, 1 folder",
                 "  in your Homebase cloud: 1,200 files, 1 folder",
                 "  in sync:                1,200 files, 1 folder",
                 "  The counts match.",
             ]
         );
+        // The same counts with an item waiting (a file changed in place): said so.
+        let waiting = OnRecord { waiting: 1, ..same };
+        let edited = counts(tally(1200, 1), waiting);
+        assert_eq!(edited.verdict, Verdict::Waiting);
+        assert_eq!(
+            last_line(&edited),
+            "  The counts match, with 1 item not synced yet."
+        );
         // A file here the last scan didn't see yet, and one waiting.
-        let mut behind = counts(tally(1201, 1), OnRecord { waiting: 1, ..same });
+        let unscanned = OnRecord {
+            scanned: Some(tally(1200, 1)),
+            ..waiting
+        };
+        let mut behind = counts(tally(1201, 1), unscanned);
         behind.here = behind.here.map(|h| OnDisk {
             ignored: 2,
             unsyncable: 1,
             ..h
         });
-        assert!(!behind.matches());
+        assert_eq!(behind.verdict, Verdict::Differ);
         assert_eq!(
             behind.lines()[4..],
             [
-                "  the last scan saw 1,200 files, 1 folder here: it is scanned again as it changes",
-                "  not counted here: 2 ignored or junk (kept on this computer only), \
-                 1 that never sync (links, special files)",
+                "  the last scan saw 1,200 files, 1 folder here",
+                "  not counted here: 2 ignored or junk (kept on this computer only), 1 that \
+                 can't sync (links, special files, names your Homebase cloud doesn't take)",
                 "  The counts differ: 1 item not synced yet.",
             ]
         );
         // More in the cloud than in sync, nothing waiting: it differs, and says no more.
-        let more = counts(
-            tally(1200, 1),
-            OnRecord {
-                cloud: tally(1203, 1),
-                ..same
-            },
-        );
-        assert_eq!(
-            more.lines().last().map(String::as_str),
-            Some("  The counts differ.")
-        );
-        // A folder that couldn't be read leaves the count here short: no match.
-        let mut unread = counts(tally(1200, 1), same);
-        unread.here = unread.here.map(|h| OnDisk { unreadable: 1, ..h });
-        assert!(!unread.matches());
+        let cloud = tally(1203, 1);
+        let more = counts(tally(1200, 1), OnRecord { cloud, ..same });
+        assert_eq!(last_line(&more), "  The counts differ.");
+        // A folder that couldn't be read leaves the count here short: not compared.
+        let folder = FolderStatus::new(&more.identity, &more.path);
+        let short = OnDisk {
+            syncs: tally(1200, 1),
+            unreadable: 1,
+            ..OnDisk::default()
+        };
+        let unread = FolderCounts::new(&folder, Some(short), Some(same), Vec::new());
+        assert_eq!(unread.verdict, Verdict::Unknown);
         // What another identity shares is named as theirs.
         let mut shared = counts(tally(1, 0), same);
         shared.sharer = Some(Identity::new("tom.example.com"));
         assert!(shared.lines()[2].starts_with("  shared by tom.example.com:"));
+        // The verdict is in the JSON, for one who checks by script.
+        let json = serde_json::to_value(&edited).unwrap_or_default();
+        assert_eq!(json["verdict"], "waiting");
+        assert!(json["recorded"].get("scanned").is_none(), "{json}");
     }
 
-    /// A folder with no state DB is counted where it is, and says why it can't be compared.
+    /// A folder with no state DB is counted where it is, and says why it can't be compared;
+    /// so does its account's Recently deleted, which isn't left out.
     #[test]
     fn a_folder_without_its_db_is_counted_here_alone() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -364,17 +396,25 @@ mod tests {
         std::fs::create_dir(&root)?;
         std::fs::write(root.join("a.txt"), b"a")?;
         let anna = Identity::new("anna.example.com");
-        let got = count(&paths, &status_of(&anna, &root));
+        let status = DaemonStatus {
+            version: String::new(),
+            accounts: vec![crate::protocol::AccountStatus::new(&anna)],
+            folders: vec![FolderStatus::new(&anna, &root)],
+        };
+        let got = count(&paths, &status);
         let [folder] = &got.folders[..] else {
             panic!("{got:?}");
         };
         assert_eq!(folder.here.map(|h| h.syncs), Some(tally(1, 0)));
         assert_eq!(folder.recorded, None);
-        assert_eq!(
-            folder.lines().last().map(String::as_str),
-            Some("  The counts can't be compared.")
-        );
-        assert!(got.recently_deleted.is_empty());
+        assert_eq!(folder.verdict, Verdict::Unknown);
+        assert_eq!(last_line(folder), "  The counts can't be compared.");
+        assert!(!got.all_match());
+        let deleted = DeletedCount {
+            identity: anna,
+            files: None,
+        };
+        assert_eq!(got.recently_deleted, [deleted]);
         Ok(())
     }
 }

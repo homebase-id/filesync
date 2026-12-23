@@ -194,7 +194,7 @@ impl ReadTx<'_> {
     /// step along the index for each), then the ones among them the picture lacks (two probes
     /// each), so the cost is the number of folders holding something shared, whatever the
     /// number of files. Worked out once per transaction: a plan asks for every name at the top.
-    fn lacking(&self) -> Result<std::rc::Rc<[i64]>> {
+    pub(super) fn lacking(&self) -> Result<std::rc::Rc<[i64]>> {
         if let Some(known) = self.lacking.borrow().as_ref() {
             return Ok(known.clone());
         }

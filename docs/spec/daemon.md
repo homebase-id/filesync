@@ -1372,7 +1372,7 @@ that they supervise it. With `HBSYNC_HOME` set, only `hbsync autostart` touches 
 | `hbsync add desktop [--identity I] [--folder P] [--name N]` | syncs this computer's Desktop (where the OS keeps it, or at `--folder`) with a folder of its own in Desktops on the drive (sync semantics §12), named `N` there (default: the device name, made one the drive takes, else `Computer`; a name the drive won't take is refused); every other computer shows it in its main folder's `Desktops`. A Desktop synced here before (its marker known to the account's DB) keeps its folder on the drive. Refused as `add <role>` is, and when a Desktop is synced already at another folder. For the Desktop synced already (without `--folder`), `--name` renames its folder on the drive where it is, also back over a rename made elsewhere: a running daemon gives it the new name at once, by a sync of that folder; without `--name` it keeps the name it has. Its kind is kept with it in the config (`desktop = "<uuid>"`) and in the account's DB; its name in the account's DB alone |
 | `hbsync remove <role>`, `remove desktop` `[--identity I]` | stops syncing that role folder or the Desktop; its files and state stay (the Desktop's folder on the drive too), so adding it again resumes |
 | `hbsync status [--json]` | what the daemon does; exit status 3 when it isn't running |
-| `hbsync status --counts [--json]` | each folder's files and folders counted here, in sync and in the Homebase cloud, and whether they match ("Counts", below) |
+| `hbsync status --counts [--json]` | each folder's files and folders counted here, in sync and in the Homebase cloud, and whether they match ("Counts", below); exit status 4 when they don't |
 | `hbsync sync`, `pause [--for 1h]`, `resume` | a pause with `--for` ends by itself |
 | `hbsync recent [-n N]` | what was synced lately, newest first |
 | `hbsync confirm-deletes [--yes]` | shows the deletions to review (held deletes) and lets them through |
@@ -1395,35 +1395,50 @@ the Homebase cloud, by counting, for each folder the daemon syncs:
 - **on this computer**: the folder as it is now, walked once by the command itself with the
   rules its runner syncs it with (the built-in junk list, `.hbsync/ignore`, the folder of
   shares left out): one listing per folder, no file opened. What the rules leave out is
-  said beside it ("not counted here"), a folder with what is in it as one; so are links
-  and special files, which never sync, and folders that couldn't be listed;
+  said beside it ("not counted here"), a folder with what is in it as one; so is what
+  can't sync (links, special files, names the drive doesn't take) and folders that couldn't
+  be listed;
 - **in your Homebase cloud** (**shared by** the sharer, for what another identity shares):
   what is live in the folder's part of the drive (sync semantics §12: the main folder's is
-  the drive without the role folders and this computer's own Desktop) in the client's own
-  copy of the drive, as the feed last brought it. Nothing is asked of the server. What this
-  computer's rules leave on the drive (an item another computer synced that is ignored
+  the drive without the role folders and this computer's own Desktop; §13: of another
+  identity's drive, what lies in a folder that isn't shared is at the top) in the client's
+  own copy of the drive, as the feed last brought it. Nothing is asked of the server. What
+  this computer's rules leave on the drive (an item another computer synced that is ignored
   here) is counted there, so such a folder's counts differ; so is a file the client can't
-  read. A node whose folder is gone from the drive is in no folder's count;
+  read. On the account's own drive a node whose folder is gone is in no folder's count;
 - **in sync**: what both sides last agreed on.
 
 The last two are read from the account's state DB (`base`, and the mirror) in one snapshot,
 through a connection that only reads (the daemon keeps writing meanwhile), after the walk: a
-folder that changes while it is counted may differ by what changed. Where
-the walk and the last scan count differently, the scan's count is shown too. The last line
-says **The counts match** (the folder here, in sync and the cloud count the same files and
-folders, nothing waits and every folder was listed), **differ** (with how many items aren't
-synced yet, where any), or **can't be compared** (a count is missing: the ignore rules or
-the state DB couldn't be read, e.g. a daemon of the version before still runs after an
-update). After the folders, each account's Recently deleted is counted (files). `--json`
-gives the same as numbers: `folders[]` with `here` (`syncs`, `ignored`, `unsyncable`,
-`unreadable`), `recorded` (`scanned`, `synced`, `cloud`, `waiting`) and `problems`, and
-`recently_deleted[]`, each folder with `what` (its part of the drive, as the status names
-it). It costs a walk of every folder and a few counting queries, and writes nothing: the
-daemon does nothing for it but answer its status, which tells for each folder whether names
-differ by case there (`case_insensitive`, as its engine probed its volume when it opened
-the folder: the rules go by it). A folder that hasn't opened yet, or a daemon from before
-the status told it, is counted as the OS' usual volumes are. It tells that the counts agree, not that
-the client's copy of the drive is the drive: only the server can say that.
+folder that changes while it is counted may differ by what changed. Where the folder now
+doesn't count as what is in sync does, the last scan's count (`local`) is read too, and
+shown where it differs from the walk's: whether the scan has seen the change yet (its rows
+are read whole for it, so it is left out while the counts agree). The last line says:
+
+- **The counts match**: the folder here, in sync and the cloud count the same files and
+  folders, and nothing waits;
+- **The counts match, with N items not synced yet**: they count the same, but something
+  still waits (a file changed in place, a delete to review);
+- **The counts differ**, with how many items aren't synced yet, where any;
+- **The counts can't be compared**: a count is missing (the ignore rules or the state DB
+  couldn't be read, e.g. a daemon of the version before still runs after an update) or
+  short (a folder couldn't be listed).
+
+After the folders, each account's Recently deleted is counted (files). The exit status is 0
+when every folder's counts match, 4 otherwise (3 without a daemon, as `status`). `--json`
+gives the same as numbers: `folders[]`, each with `what` (its part of the drive, as the
+status names it), `verdict` (`match`, `waiting`, `differ`, `unknown`), `here` (`syncs`,
+`ignored`, `unsyncable`, `unreadable`), `recorded` (`synced`, `cloud`, `waiting`, and
+`scanned` where it was read) and `problems`; and `recently_deleted[]` (`files`: `null`
+where the account's DB couldn't be read).
+
+It costs a walk of every folder and a few counting queries, and writes nothing: the daemon
+does nothing for it but answer its status, which tells for each folder whether names that
+differ by case alone are one name there (`case_insensitive`, as its engine probed its
+volume when it opened the folder: the rules go by it). A folder that hasn't opened yet, or
+a daemon from before the status told it, is counted as the OS' usual volumes are. It tells
+that the counts agree, not that the client's copy of the drive is the drive: only the
+server can say that.
 
 **A browser on another computer** (`--paste`; filesync #409). The owner's answer comes back
 to a page on `localhost` of the computer that runs `hbsync setup`, `hbsync login` or
