@@ -243,7 +243,7 @@ impl Held {
 
 /// The filter of the sync folder at `root`: its own ([`Filter::load`]), or for a folder
 /// beside the account's main folder `main` ([`Filter::load_beside`]).
-fn load_filter(
+pub(crate) fn load_filter(
     root: &Path,
     case_insensitive: bool,
     main: Option<&Path>,

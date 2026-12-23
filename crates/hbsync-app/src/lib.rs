@@ -5,6 +5,7 @@
 pub mod autostart;
 mod config;
 pub mod control;
+pub mod counts;
 pub mod daemon;
 pub mod folders;
 mod identity;

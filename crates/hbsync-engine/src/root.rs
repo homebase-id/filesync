@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use hbsync_local::{Marker, layout};
 use hbsync_remote::ErrorClass;
-use hbsync_state::{FolderKind, FolderRow, Reader, StateDb, StateError, Unusable, keys};
+use hbsync_state::{Counted, FolderKind, FolderRow, Reader, StateDb, StateError, Unusable, keys};
 use hbsync_types::NodeId;
 use hbsync_types::activity::Synced;
 
@@ -634,6 +634,38 @@ impl AccountReader {
     pub fn folder_at(&mut self, path: &Path) -> Result<Option<FolderRow>, StateError> {
         let text = path.to_string_lossy();
         Ok(self.folders()?.into_iter().find(|f| f.path == text))
+    }
+
+    /// The rows of the folder synced at `path`, counted, and of the drive what is in its part
+    /// of it (sync semantics §12): for the main folder the drive without the role folders
+    /// and what this device's other folders hold, as its engine leaves them out
+    /// (`Engine::follow_folders`); for any other, what is below its top. `None` where the DB
+    /// has no folder at `path`. What the folder's filter leaves out of the drive (§10) is
+    /// counted with the drive: no rule is read here.
+    pub fn counted(&mut self, path: &Path) -> Result<Option<Counted>, StateError> {
+        let folders = self.folders()?;
+        let text = path.to_string_lossy();
+        let Some(folder) = folders.iter().find(|f| f.path == text) else {
+            return Ok(None);
+        };
+        let outside: Vec<NodeId> = if folder.top.is_root() {
+            let tops = folders
+                .iter()
+                .filter(|f| f.kind != Some(FolderKind::Main))
+                .map(|f| f.top);
+            let scope = crate::scope::Scope::on_device(folder.top, tops);
+            scope.outside.into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        self.db
+            .read_folder(folder.id, |s| s.counted(&outside))
+            .map(Some)
+    }
+
+    /// The files in the account's Recently deleted, counted.
+    pub fn removed_files(&mut self) -> Result<u64, StateError> {
+        self.db.read(|s| s.removed_files())
     }
 
     /// The name the drive's `node` has, live, as the mirror has it.

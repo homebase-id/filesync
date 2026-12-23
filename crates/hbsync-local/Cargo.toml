@@ -13,6 +13,7 @@ hbsync-platform.workspace = true
 hbsync-namemap.workspace = true
 hbsync-state.workspace = true
 hbsync-types.workspace = true
+serde.workspace = true
 ignore = "0.4.33"
 # Exactly the version patched in vendor/notify (PATCHED.md): a newer one would leave the patch
 # unused without failing.

@@ -22,7 +22,7 @@ pub use scan::{
     ENTRIES_PER_FOLDER, ScanOptions, ScanReport, Settle, Young, look_again, rescan, rescan_dirs,
     rescan_entries, scan,
 };
-pub use walk::{SkipReason, WalkEvent, Walker};
+pub use walk::{OnDisk, SkipReason, WalkEvent, Walker, count};
 #[cfg(feature = "testkit")]
 pub use watch::testkit as watch_testkit;
 pub use watch::{Bell, Debounce, Feed, Feeds, LocalObserver};

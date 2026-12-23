@@ -60,7 +60,7 @@ pub use reader::Reader;
 #[cfg(feature = "testkit")]
 pub use store::put_desktops;
 pub use store::{
-    AccountTx, Answer, Answered, BaseRow, DirtyCursor, FolderKind, FolderRow, FolderTx,
+    AccountTx, Answer, Answered, BaseRow, Counted, DirtyCursor, FolderKind, FolderRow, FolderTx,
     GoneSuspect, Known, Left, LocalRow, MAX_DEPTH, Mark, MirrorFile, MirrorRow, Placing,
     PlannedBase, ReadTx, Recorded, Refused, RemovedRow, Store,
 };

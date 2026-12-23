@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hbsync_platform::{EntryKind, LocalMeta, RelPath};
+use hbsync_types::activity::Tally;
 
 use hbsync_platform::listdir::{DirItem, list_dir};
 
@@ -42,6 +43,45 @@ pub enum SkipReason {
     Junk,
     /// Matched by the user's ignore rules: kept on this device only.
     Ignored,
+}
+
+/// A sync folder on disk, counted ([`count`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OnDisk {
+    /// What syncs: the files and folders the filter lets through.
+    pub syncs: Tally,
+    /// Left out by the built-in junk list or the user's ignore rules, each with what is in
+    /// it counted as one.
+    pub ignored: u64,
+    /// What never syncs: links, devices, names the drive doesn't take.
+    pub unsyncable: u64,
+    /// Folders that couldn't be listed: what is in them isn't counted.
+    pub unreadable: u64,
+}
+
+/// What is below `root` now, counted as a scan with `filter` would see it: one listing per
+/// folder, no file opened, nothing kept but the counts. The client's own (its state folder,
+/// the folder of what other identities share) is in no count.
+pub fn count(root: &Path, filter: &Filter) -> OnDisk {
+    let mut found = OnDisk::default();
+    for event in Walker::new(root, filter) {
+        match event {
+            WalkEvent::Entry { meta, .. } if meta.kind == EntryKind::Dir => {
+                found.syncs.folders += 1;
+            }
+            WalkEvent::Entry { .. } => found.syncs.files += 1,
+            WalkEvent::Unreadable { .. } => found.unreadable += 1,
+            WalkEvent::Skipped { reason, .. } => match reason {
+                SkipReason::Excluded => {}
+                SkipReason::Junk | SkipReason::Ignored => found.ignored += 1,
+                SkipReason::Symlink
+                | SkipReason::Special
+                | SkipReason::NotUnicode
+                | SkipReason::InvalidName => found.unsyncable += 1,
+            },
+        }
+    }
+    found
 }
 
 /// Decides whether the walk enters a folder.
@@ -299,6 +339,48 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A folder is counted as a scan sees it: what syncs as files and folders, what the junk
+    /// list and the rules leave out (a folder with what is in it as one), what never syncs,
+    /// and nothing of the client's own state folder.
+    #[test]
+    fn a_folder_is_counted_as_a_scan_sees_it() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let r = dir.path();
+        for d in ["a", "a/b", "build", ".hbsync"] {
+            fs::create_dir(r.join(d))?;
+        }
+        for f in [
+            "a/b/c.txt",
+            "a/z.txt",
+            "top.txt",
+            "build/out.o",
+            "build/more.o",
+            "a/.DS_Store",
+            ".hbsync/state.db",
+        ] {
+            fs::write(r.join(f), b"x")?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(r.join("top.txt"), r.join("a/link"))?;
+        let filter = Filter::from_rules("build/\n", false).map_err(io::Error::other)?;
+        let found = count(r, &filter);
+        assert_eq!(
+            found.syncs,
+            Tally {
+                files: 3,
+                folders: 2
+            }
+        );
+        // `build` with its two files, and the junk file.
+        assert_eq!(found.ignored, 2);
+        assert_eq!(found.unsyncable, u64::from(cfg!(unix)));
+        assert_eq!(found.unreadable, 0);
+        // A folder that isn't there: nothing counted, and it says so.
+        let missing = count(&r.join("nope"), &filter);
+        assert_eq!((missing.syncs, missing.unreadable), (Tally::default(), 1));
+        Ok(())
     }
 
     #[test]

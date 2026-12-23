@@ -24,6 +24,8 @@ use crate::keys::{AccountKey, FolderKey};
 use crate::{Result, StateError};
 
 mod base;
+mod counts;
+pub use counts::Counted;
 mod dirty;
 pub use dirty::Mark;
 mod folders;

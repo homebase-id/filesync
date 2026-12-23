@@ -142,3 +142,10 @@ mod tests {
         assert_eq!(all.len(), SyncedKind::ALL.len());
     }
 }
+
+/// Files and folders, counted: what `hbsync status --counts` shows of a folder on each side.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tally {
+    pub files: u64,
+    pub folders: u64,
+}

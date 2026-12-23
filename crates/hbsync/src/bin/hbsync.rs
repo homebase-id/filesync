@@ -103,6 +103,10 @@ enum Command {
         /// As JSON.
         #[arg(long)]
         json: bool,
+        /// Counts each folder's files here, in sync and in your Homebase cloud, to tell
+        /// whether they match. Walks the folders; asks nothing of the server.
+        #[arg(long)]
+        counts: bool,
     },
     /// Syncs now.
     Sync,
@@ -242,7 +246,14 @@ fn run(command: Command) -> Res<ExitCode> {
             let mut owner = approve.owner(typed.as_ref());
             setup::set_up(&paths, &request, &mut owner, &mut |line| println!("{line}"))?;
         }
-        Command::Status { json } => match daemon::status(&paths)? {
+        Command::Status { json, counts } => match daemon::status(&paths)? {
+            Some(s) if counts => {
+                let counts = hbsync_app::counts::count(&paths, &s);
+                match json {
+                    true => println!("{}", serde_json::to_string_pretty(&counts)?),
+                    false => print_counts(&s, &counts),
+                }
+            }
             Some(s) if json => println!("{}", serde_json::to_string_pretty(&s)?),
             Some(s) => print_status(&s),
             None => return Ok(not_running()),
@@ -869,6 +880,22 @@ fn print_status(status: &DaemonStatus) {
         }
         // The account's own: Recently deleted's requests, files on the drive that don't read.
         print_notes("recently", &a.recent);
+    }
+}
+
+/// `hbsync status --counts`: each folder's counts, then each account's Recently deleted.
+fn print_counts(status: &DaemonStatus, counts: &hbsync_app::counts::Counts) {
+    for (folder, counted) in status.folders.iter().zip(&counts.folders) {
+        for line in counted.lines(&folder.what()) {
+            println!("{line}");
+        }
+    }
+    for deleted in &counts.recently_deleted {
+        println!(
+            "Recently deleted ({}): {} files",
+            deleted.identity,
+            words::count(deleted.files)
+        );
     }
 }
 

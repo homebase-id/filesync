@@ -351,6 +351,63 @@ fn an_idle_runner_never_wakes_up() -> R {
     Ok(())
 }
 
+/// `hbsync status --counts`: a synced folder counts the same here, in sync and on the
+/// drive, what its rules leave out not among them; a file not synced yet makes them differ.
+#[test]
+fn a_synced_folders_counts_match() -> R {
+    use hbsync_app::counts::folder_at;
+    use hbsync_types::activity::Tally;
+    let server = server();
+    let a = Device::start(&server, "a")?;
+    let b = Device::start(&server, "b")?;
+    a.write(".hbsync/ignore", "*.log\n")?;
+    wait_until("the rule is counted", || a.status().rules == 1)?;
+    std::fs::create_dir(a.root.join("docs"))?;
+    a.write("docs/one.txt", "1")?;
+    a.write("two.txt", "2")?;
+    a.write("debug.log", "kept here only")?;
+    wait_until("both files are up", || {
+        on_server(&server, "one.txt") && on_server(&server, "two.txt")
+    })?;
+    // One from another computer.
+    b.write("three.txt", "3")?;
+    wait_until("three.txt is up", || on_server(&server, "three.txt"))?;
+    a.connected();
+    wait_until("a has three.txt", || a.has("three.txt"))?;
+    wait_until("a is idle", || a.status().state == State::Idle)?;
+    let counted = || folder_at(&db_of(&a.root), &a.status(), None);
+    let all = Tally {
+        files: 3,
+        folders: 1,
+    };
+    wait_until("nothing waits", || {
+        counted().recorded.is_some_and(|r| r.waiting == 0)
+    })?;
+    let got = counted();
+    let (here, recorded) = (got.here.ok_or("here")?, got.recorded.ok_or("recorded")?);
+    assert_eq!(
+        (
+            here.syncs,
+            recorded.scanned,
+            recorded.synced,
+            recorded.cloud
+        ),
+        (all, all, all, all),
+        "{got:?}"
+    );
+    assert_eq!((here.ignored, here.unsyncable, here.unreadable), (1, 0, 0));
+    assert!(got.matches(), "{got:?}");
+
+    // A file that isn't synced yet: paused, the counts differ.
+    a.handle.send(Command::Pause(Pause::UNTIL_RESUMED));
+    wait_until("it is paused", || a.status().state == State::Paused)?;
+    a.write("four.txt", "4")?;
+    let got = counted();
+    assert_eq!(got.here.map(|h| h.syncs.files), Some(4));
+    assert!(!got.matches(), "{got:?}");
+    Ok(())
+}
+
 #[test]
 fn syncs_by_itself_and_pauses_and_resumes() -> R {
     let server = server();
