@@ -26,9 +26,10 @@ pub struct Counts {
 }
 
 impl Counts {
-    /// Whether every folder's counts match.
+    /// Whether every folder's verdict is [`Verdict::Match`], of one folder at least: with
+    /// none synced, nothing was checked.
     pub fn all_match(&self) -> bool {
-        self.folders.iter().all(|f| f.verdict == Verdict::Match)
+        !self.folders.is_empty() && self.folders.iter().all(|f| f.verdict == Verdict::Match)
     }
 }
 
@@ -141,7 +142,9 @@ impl FolderCounts {
             rows.push((&cloud, r.cloud));
             rows.push(("in sync:", r.synced));
         }
-        let width = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
+        // (In characters, as the padding counts: a sharer's name needn't be ASCII.)
+        let width = rows.iter().map(|(label, _)| label.chars().count());
+        let width = width.max().unwrap_or(0);
         let mut out = vec![format!("{}: {}", self.what, self.path.display())];
         out.extend(
             rows.iter()
@@ -378,8 +381,13 @@ mod tests {
         assert_eq!(unread.verdict, Verdict::Unknown);
         // What another identity shares is named as theirs.
         let mut shared = counts(tally(1, 0), same);
-        shared.sharer = Some(Identity::new("tom.example.com"));
-        assert!(shared.lines()[2].starts_with("  shared by tom.example.com:"));
+        shared.sharer = Some(Identity::new("jörg.example.com"));
+        let lines = shared.lines();
+        assert!(lines[2].starts_with("  shared by jörg.example.com: 1,200 files"));
+        // The numbers line up, whatever the name is in bytes.
+        let column = |line: &str| line.chars().position(|c| c.is_ascii_digit());
+        assert_eq!(column(&lines[1]), column(&lines[2]));
+        assert_eq!(column(&lines[2]), column(&lines[3]));
         // The verdict is in the JSON, for one who checks by script.
         let json = serde_json::to_value(&edited).unwrap_or_default();
         assert_eq!(json["verdict"], "waiting");
@@ -410,6 +418,12 @@ mod tests {
         assert_eq!(folder.verdict, Verdict::Unknown);
         assert_eq!(last_line(folder), "  The counts can't be compared.");
         assert!(!got.all_match());
+        // No folder at all: nothing checked, so no match either.
+        let none = Counts {
+            folders: Vec::new(),
+            recently_deleted: Vec::new(),
+        };
+        assert!(!none.all_match());
         let deleted = DeletedCount {
             identity: anna,
             files: None,

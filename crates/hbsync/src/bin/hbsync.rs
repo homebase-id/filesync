@@ -205,11 +205,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// Says the daemon isn't running: exit status 3.
-/// `hbsync status --counts`' exit status when a folder's counts don't match (they differ,
-/// items wait, or they can't be compared): a script's check.
+/// `hbsync status --counts`' exit status unless every folder's verdict is `match`: where
+/// counts differ, items wait or a count is missing, and where no folder is synced at all. A
+/// script's check.
 const COUNTS_DIFFER: u8 = 4;
 
+/// Says the daemon isn't running: exit status 3.
 fn not_running() -> ExitCode {
     println!("The daemon isn't running (`hbsync start` starts it).");
     ExitCode::from(3)
@@ -892,6 +893,9 @@ fn print_status(status: &DaemonStatus) {
 
 /// `hbsync status --counts`: each folder's counts, then each account's Recently deleted.
 fn print_counts(counts: &hbsync_app::counts::Counts) {
+    if counts.folders.is_empty() {
+        println!("No folder is synced: nothing to count.");
+    }
     for line in counts.folders.iter().flat_map(|f| f.lines()) {
         println!("{line}");
     }

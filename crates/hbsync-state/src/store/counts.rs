@@ -31,7 +31,8 @@ impl ReadTx<'_> {
     /// in them: the parts of the drive other folders hold (sync semantics §12), which the
     /// caller names. A node whose place isn't known (its folder gone from the drive) is in no
     /// folder's count; on another identity's drive, one whose folder isn't shared is at the
-    /// top, as the folder shows it (§13). `base` is counted from its index alone.
+    /// top, as the folder shows it (§13). `base` is counted from its index alone; the mirror's
+    /// rows are read ([`ReadTx::drive_below`]).
     pub fn counted(&self, outside: &[NodeId]) -> Result<Counted> {
         Ok(Counted {
             synced: self.rows("base")?,
@@ -57,7 +58,13 @@ impl ReadTx<'_> {
     /// from the top down by the mirror's index of parents: a cycle, which nothing reaches
     /// from a top outside it, ends at the node it began with (`UNION`). On another
     /// identity's drive the walk also begins at each folder the picture lacks
-    /// ([`ReadTx::lacking`]): what is in one is at the top there ([`ReadTx::seen`]).
+    /// ([`ReadTx::lacking`]): what is in one is at the top there ([`ReadTx::seen`]). The top
+    /// may have no id yet (the root gets one with its first item): `IS NOT` then leaves
+    /// nothing out, where `!=` would leave out everything.
+    ///
+    /// Costs a read of the mirror's rows in that part, not of an index: no index of
+    /// `remote` holds a row's kind (one that did would cost every write of the mirror). The
+    /// ids walked are kept in memory meanwhile, 8 bytes and their tree each.
     fn drive_below(&self, top: NodeId, outside: &[NodeId]) -> Result<Tally> {
         // (Each `?` is numbered after `?1`, the top's.)
         let left_out = vec!["?"; outside.len()].join(", ");
@@ -73,7 +80,7 @@ impl ReadTx<'_> {
                UNION SELECT m.id FROM remote m JOIN sub ON m.parent = sub.id \
                WHERE m.id NOT IN (SELECT id FROM nodes WHERE uuid IN ({left_out}))) \
              SELECT {FILES_AND_FOLDERS} FROM remote \
-             WHERE id IN (SELECT id FROM sub) AND id != {ID_OF}"
+             WHERE id IN (SELECT id FROM sub) AND id IS NOT {ID_OF}"
         );
         let ids = std::iter::once(&top).chain(outside).map(|n| n.0.as_bytes());
         self.count2(&sql, params_from_iter(ids)).map(tally)

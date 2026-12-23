@@ -1372,7 +1372,7 @@ that they supervise it. With `HBSYNC_HOME` set, only `hbsync autostart` touches 
 | `hbsync add desktop [--identity I] [--folder P] [--name N]` | syncs this computer's Desktop (where the OS keeps it, or at `--folder`) with a folder of its own in Desktops on the drive (sync semantics §12), named `N` there (default: the device name, made one the drive takes, else `Computer`; a name the drive won't take is refused); every other computer shows it in its main folder's `Desktops`. A Desktop synced here before (its marker known to the account's DB) keeps its folder on the drive. Refused as `add <role>` is, and when a Desktop is synced already at another folder. For the Desktop synced already (without `--folder`), `--name` renames its folder on the drive where it is, also back over a rename made elsewhere: a running daemon gives it the new name at once, by a sync of that folder; without `--name` it keeps the name it has. Its kind is kept with it in the config (`desktop = "<uuid>"`) and in the account's DB; its name in the account's DB alone |
 | `hbsync remove <role>`, `remove desktop` `[--identity I]` | stops syncing that role folder or the Desktop; its files and state stay (the Desktop's folder on the drive too), so adding it again resumes |
 | `hbsync status [--json]` | what the daemon does; exit status 3 when it isn't running |
-| `hbsync status --counts [--json]` | each folder's files and folders counted here, in sync and in the Homebase cloud, and whether they match ("Counts", below); exit status 4 when they don't |
+| `hbsync status --counts [--json]` | each folder's files and folders counted here, in sync and in the Homebase cloud, and whether they match ("Counts", below); exit status 0 only when every folder's does |
 | `hbsync sync`, `pause [--for 1h]`, `resume` | a pause with `--for` ends by itself |
 | `hbsync recent [-n N]` | what was synced lately, newest first |
 | `hbsync confirm-deletes [--yes]` | shows the deletions to review (held deletes) and lets them through |
@@ -1425,14 +1425,17 @@ are read whole for it, so it is left out while the counts agree). The last line 
   short (a folder couldn't be listed).
 
 After the folders, each account's Recently deleted is counted (files). The exit status is 0
-when every folder's counts match, 4 otherwise (3 without a daemon, as `status`). `--json`
+only when every folder's verdict is `match` (nothing waiting either), 4 otherwise, also
+where no folder is synced (3 without a daemon, as `status`). `--json`
 gives the same as numbers: `folders[]`, each with `what` (its part of the drive, as the
 status names it), `verdict` (`match`, `waiting`, `differ`, `unknown`), `here` (`syncs`,
 `ignored`, `unsyncable`, `unreadable`), `recorded` (`synced`, `cloud`, `waiting`, and
 `scanned` where it was read) and `problems`; and `recently_deleted[]` (`files`: `null`
 where the account's DB couldn't be read).
 
-It costs a walk of every folder and a few counting queries, and writes nothing: the daemon
+It costs a walk of every folder and a few counting queries, of which the cloud's reads the
+mirror's rows of the folder's part (no index holds a node's kind; some hundred bytes a
+node) and keeps their ids in memory meanwhile, and it writes nothing: the daemon
 does nothing for it but answer its status, which tells for each folder whether names that
 differ by case alone are one name there (`case_insensitive`, as its engine probed its
 volume when it opened the folder: the rules go by it). A folder that hasn't opened yet, or

@@ -2715,5 +2715,12 @@ fn a_folders_rows_are_counted_in_its_part_of_the_drive() -> R {
         a.put_mirror(&node(NodeId::ROOT, "top.txt", file))
     })?;
     assert_eq!(theirs.read(|s| s.counted(&[]))?.drive, tally(3, 1));
+    // Nothing of theirs at the top (the root has no row of its own yet): still counted.
+    let mut deep = StateDb::open_in_memory()?;
+    deep.write(|s| {
+        s.account().set_shared(true)?;
+        s.account().put_mirror(&node(unshared, "pic.jpg", file))
+    })?;
+    assert_eq!(deep.read(|s| s.counted(&[]))?.drive, tally(1, 0));
     Ok(())
 }
