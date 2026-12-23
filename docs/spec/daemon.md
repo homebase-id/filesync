@@ -1418,10 +1418,11 @@ update). After the folders, each account's Recently deleted is counted (files). 
 gives the same as numbers: `folders[]` with `here` (`syncs`, `ignored`, `unsyncable`,
 `unreadable`), `recorded` (`scanned`, `synced`, `cloud`, `waiting`) and `problems`, and
 `recently_deleted[]`, each folder with `what` (its part of the drive, as the status names
-it). It costs a walk of every folder, a probe file made and removed in each folder's
-`.hbsync` (whether names differ by case there, which the rules go by: as each start of its
-engine probes) and a few counting queries; the daemon does nothing for it but answer its
-status. It tells that the counts agree, not that
+it). It costs a walk of every folder and a few counting queries, and writes nothing: the
+daemon does nothing for it but answer its status, which tells for each folder whether names
+differ by case there (`case_insensitive`, as its engine probed its volume when it opened
+the folder: the rules go by it). A folder that hasn't opened yet, or a daemon from before
+the status told it, is counted as the OS' usual volumes are. It tells that the counts agree, not that
 the client's copy of the drive is the drive: only the server can say that.
 
 **A browser on another computer** (`--paste`; filesync #409). The owner's answer comes back

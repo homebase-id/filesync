@@ -507,6 +507,12 @@ pub struct FolderStatus {
     pub rescan_secs: Option<u64>,
     /// Ignore rules in `.hbsync/ignore`.
     pub rules: usize,
+    /// Whether names that differ by case alone are one name in the folder, as its engine
+    /// found when it opened it (a probe of its volume) and its rules go by: what a count of
+    /// the folder by those rules takes over (`hbsync status --counts`). `None` until it has
+    /// opened, and from a daemon of before this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_insensitive: Option<bool>,
     /// The main folder's folder of shares, while anything is shared with the account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shares: Option<SharesFolder>,
@@ -577,6 +583,7 @@ impl FolderStatus {
             watcher_error: None,
             rescan_secs: None,
             rules: 0,
+            case_insensitive: None,
             shares: None,
         }
     }

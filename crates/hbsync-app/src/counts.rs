@@ -4,7 +4,7 @@
 //!
 //! Run by the one who asks, not by the daemon: the folder is walked once (a listing per
 //! folder, no file opened) with the rules its runner syncs it with, and the DB is read
-//! through a connection that only reads. Nothing is asked of the server: the cloud's count
+//! through a connection that only reads. Nothing is written, here or in the folder. Nothing is asked of the server: the cloud's count
 //! is the client's own copy of the drive, as the feed last brought it.
 
 use std::path::{Path, PathBuf};
@@ -216,7 +216,11 @@ fn is_main_of(main: &FolderStatus, f: &FolderStatus) -> bool {
 /// walked with the rules its runner syncs it with.
 pub fn folder_at(db: &Path, f: &FolderStatus, main: Option<&Path>) -> FolderCounts {
     let mut problems = Vec::new();
-    let case_insensitive = hbsync_engine::probe_case_insensitive(&f.path);
+    // By case as its engine found the folder's volume, which the daemon tells: nothing is
+    // probed (or written) here. One that hasn't said is taken as the OS' usual.
+    let case_insensitive = f
+        .case_insensitive
+        .unwrap_or(hbsync_engine::CASE_INSENSITIVE_OS);
     let here = match crate::runner::load_filter(&f.path, case_insensitive, main) {
         Ok(filter) => Some(hbsync_local::count(&f.path, &filter)),
         Err(e) => {

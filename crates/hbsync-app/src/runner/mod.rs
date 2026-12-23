@@ -906,8 +906,12 @@ impl Runner {
         });
         let (opts, feed) = (engine.scan_options().clone(), self.cfg.feed.clone());
         let observer = LocalObserver::watching(root, opts, Some(bell), feed);
-        let writes = engine.config().folder.writes;
-        self.set(|s| (s.rules, s.writes) = (rules, writes));
+        let folder = &engine.config().folder;
+        let (writes, case_insensitive) = (folder.writes, folder.case_insensitive);
+        self.set(|s| {
+            (s.rules, s.writes) = (rules, writes);
+            s.case_insensitive = Some(case_insensitive);
+        });
         let drive_changed = Arc::new(AtomicBool::new(false));
         let (alive, wakes) = (Arc::downgrade(&drive_changed), self.wakes.clone());
         // One message until the runner takes the change, however many wakes come.

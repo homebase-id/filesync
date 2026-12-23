@@ -375,6 +375,19 @@ fn a_synced_folders_counts_match() -> R {
     a.connected();
     wait_until("a has three.txt", || a.has("three.txt"))?;
     wait_until("a is idle", || a.status().state == State::Idle)?;
+    // The status tells how the folder's rules take case, as its engine found its volume:
+    // the count goes by it, and probes nothing.
+    let by_case = hbsync_engine::FolderCtx::new(&a.root).case_insensitive;
+    assert_eq!(a.status().case_insensitive, Some(by_case));
+    let state_dir = a.root.join(".hbsync");
+    let in_state_dir = || -> std::io::Result<Vec<_>> {
+        let mut names: Vec<_> = std::fs::read_dir(&state_dir)?
+            .map(|e| e.map(|e| (e.file_name(), e.metadata().and_then(|m| m.modified()).ok())))
+            .collect::<Result<_, _>>()?;
+        names.sort();
+        Ok(names)
+    };
+    let before = (in_state_dir()?, std::fs::metadata(&state_dir)?.modified()?);
     let counted = || folder_at(&db_of(&a.root), &a.status(), None);
     let all = Tally {
         files: 3,
@@ -397,6 +410,11 @@ fn a_synced_folders_counts_match() -> R {
     );
     assert_eq!((here.ignored, here.unsyncable, here.unreadable), (1, 0, 0));
     assert!(got.matches(), "{got:?}");
+    let after = (in_state_dir()?, std::fs::metadata(&state_dir)?.modified()?);
+    assert_eq!(
+        before, after,
+        "the count wrote into the folder's state folder"
+    );
 
     // A file that isn't synced yet: paused, the counts differ.
     a.handle.send(Command::Pause(Pause::UNTIL_RESUMED));
