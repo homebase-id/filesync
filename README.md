@@ -58,6 +58,7 @@ menu (or run `hbsync start`), also after you log in again. Your other computers 
 | | |
 |---|---|
 | `hbsync status` | what it's doing now |
+| `hbsync status --counts` | counts each folder's files on this computer, in sync and in your Homebase cloud, and says whether they match |
 | `hbsync recent` | what synced lately |
 | `hbsync sync`, `pause [--for 1h]`, `resume` | sync now, pause (for a while), resume |
 | `hbsync confirm-deletes`, `put-back` | let held deletions through, or put the files back |
