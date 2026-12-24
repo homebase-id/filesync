@@ -13,7 +13,7 @@ use hbsync_remote::{
     ChangesPage, NodeMeta, RefsPage, Remote, RemoteError, RemoteHeader, Result as RemoteResult,
     Upload,
 };
-use hbsync_state::Coords;
+use hbsync_state::{Coords, FolderKind, FolderRow};
 use hbsync_types::{Doomed, NodeId, RemoteFileId, Role, Target};
 
 use crate::tree::Tree;
@@ -44,6 +44,16 @@ impl Scope {
             top: self.top,
             outside: self.outside.iter().copied().chain(tops).collect(),
         }
+    }
+
+    /// The tops of `folders`, a device's, that its main folder leaves out besides the role
+    /// folders: what its other folders hold (its own Desktop's folder, wherever it is on the
+    /// drive: §12).
+    pub(crate) fn beside_main(folders: &[FolderRow]) -> impl Iterator<Item = NodeId> + '_ {
+        folders
+            .iter()
+            .filter(|f| f.kind != Some(FolderKind::Main))
+            .map(|f| f.top)
     }
 
     /// A folder holding the drive's node `top` (a role folder, a Desktop), and nothing else.

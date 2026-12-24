@@ -18,6 +18,10 @@ fn version_params(at: &RemoteRef, removed: bool) -> [rusqlite::types::Value; 3] 
     ]
 }
 
+/// [`ReadTx::removed_files`]' query.
+const REMOVED_FILES: &str = "SELECT (SELECT COUNT(*) FROM removed) \
+     - (SELECT COUNT(*) FROM removed WHERE kind = 1)";
+
 /// Versions [`ReadTx::known`] and [`ReadTx::first_unknown`] ask in one query: three or four
 /// variables each, under SQLite's limit (32,766 in the bundled SQLite, 999 in old ones).
 const KNOWN_CHUNK: usize = 240;
@@ -272,6 +276,12 @@ impl ReadTx<'_> {
         )
     }
 
+    /// The files in Recently deleted, counted: all of it less its folders, each from an index
+    /// (`removed_folders` holds the folders alone), no row read.
+    pub fn removed_files(&self) -> Result<u64> {
+        self.count(REMOVED_FILES)
+    }
+
     pub fn mirror_count(&self) -> Result<u64> {
         self.count("SELECT COUNT(*) FROM remote")
     }
@@ -373,6 +383,29 @@ impl Store<'_> {
                 .set_account_kv(crate::keys::REMOVED_SEQ, &seq.to_string())?;
             self.removed_seq.set(Some((seq, false)));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Recently deleted's files are counted from indexes alone: no row of the table is read.
+    #[test]
+    fn the_removed_files_are_counted_from_indexes() -> Result<()> {
+        let plan = crate::migrations::plan(REMOVED_FILES)?;
+        let scans: Vec<_> = (plan.iter())
+            .filter(|p| p.starts_with("SCAN removed"))
+            .collect();
+        assert_eq!(
+            scans,
+            [
+                "SCAN removed USING COVERING INDEX removed_at",
+                "SCAN removed USING COVERING INDEX removed_folders"
+            ],
+            "{plan:#?}"
+        );
         Ok(())
     }
 }

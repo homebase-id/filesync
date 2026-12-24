@@ -2598,3 +2598,129 @@ fn a_removal_at_0_is_never_old() {
     assert!(!row(Some(0)).removed_before(10));
     assert!(!row(None).removed_before(10));
 }
+
+/// A folder's rows are counted as files and folders: what its last scan saw, what both
+/// sides agreed on, and what is live in its part of the drive, which is below its top
+/// without the folders named as other folders' and what is in them. Recently deleted's
+/// files are the account's.
+#[test]
+fn a_folders_rows_are_counted_in_its_part_of_the_drive() -> R {
+    use hbsync_state::{Counted, MirrorFile, MirrorRow, RemovedRow};
+    use hbsync_types::activity::Tally;
+    let dir = tempfile::tempdir().map_err(|e| StateError::Corrupt(e.to_string()))?;
+    let db_path = dir.path().join("state.db");
+    let mut main = StateDb::open(&db_path)?;
+    let (docs_top, desk_top) = (NodeId::new(), NodeId::new());
+    let docs = main.write(|s| {
+        s.account()
+            .add_folder(docs_top, FolderKind::Role, "/home/a/Documents", "m2")
+    })?;
+    let mut docs_db = StateDb::open_folder(&db_path, docs)?;
+    let node = |parent, name: &str, kind| MirrorRow {
+        file_id: RemoteFileId(Uuid::new_v4()),
+        version: VersionTag(Uuid::new_v4()),
+        node: NodeId::new(),
+        parent,
+        name: name.into(),
+        kind,
+        file: (kind == NodeKind::File).then(|| {
+            let c = content(name.as_bytes());
+            MirrorFile {
+                hash: c.hash,
+                size: c.size,
+                mtime_ms: Some(c.mtime_ms),
+                executable: false,
+            }
+        }),
+        content_extra: None,
+        token: None,
+        changed_at: None,
+        writable: false,
+    };
+    let (file, folder) = (NodeKind::File, NodeKind::Folder);
+    let stuff = node(NodeId::ROOT, "Stuff", folder);
+    let sub = node(docs_top, "Sub", folder);
+    let gone = node(NodeId::ROOT, "old.txt", file);
+    main.write(|s| {
+        let a = s.account();
+        // The main folder's part: a file at the top, a folder with a file.
+        a.put_mirror(&node(NodeId::ROOT, "a.txt", file))?;
+        a.put_mirror(&stuff)?;
+        a.put_mirror(&node(stuff.node, "b.txt", file))?;
+        // Documents: its top, two files and a folder below it.
+        a.put_mirror(&MirrorRow {
+            node: docs_top,
+            ..node(NodeId::ROOT, "Documents", folder)
+        })?;
+        a.put_mirror(&node(docs_top, "c.txt", file))?;
+        a.put_mirror(&sub)?;
+        a.put_mirror(&node(sub.node, "d.txt", file))?;
+        // Another folder left out of the main one, with a file.
+        a.put_mirror(&MirrorRow {
+            node: desk_top,
+            ..node(NodeId::ROOT, "Desk", folder)
+        })?;
+        a.put_mirror(&node(desk_top, "e.txt", file))?;
+        // A file whose folder isn't on the drive: in no folder's count.
+        a.put_mirror(&node(NodeId::new(), "lost.txt", file))?;
+        a.put_removed(&RemovedRow {
+            row: gone.clone(),
+            removed_at: Some(5),
+        })?;
+        // What the main folder saw and agreed on: one file of the two, and the folder.
+        let agreed = base(NodeState::file(NodeId::ROOT, "a.txt", content(b"a")));
+        s.folder().put_base(&agreed)?;
+        s.folder()
+            .put_base(&base(NodeState::folder(NodeId::ROOT, "Stuff")))?;
+        s.folder().put_local(&local("a.txt", NodeKind::File, 1))?;
+        s.folder().put_local(&local("Stuff", NodeKind::Folder, 2))?;
+        s.folder().put_local(&local("new.txt", NodeKind::File, 3))?;
+        s.folder().clear_all_dirty()?;
+        s.folder().mark_dirty(agreed.node)
+    })?;
+    let tally = |files, folders| Tally { files, folders };
+    assert_eq!(
+        main.read(|s| s.counted(&[docs_top, desk_top]))?,
+        Counted {
+            synced: tally(1, 1),
+            drive: tally(2, 1),
+            waiting: 1,
+        }
+    );
+    assert_eq!(main.read(|s| s.scanned())?, tally(2, 1));
+    // With nothing left out, everything that reaches the top: the other folders' too.
+    assert_eq!(main.read(|s| s.counted(&[]))?.drive, tally(5, 4));
+    // Documents: what is below its top, the top itself not counted.
+    docs_db.write(|s| s.folder().clear_all_dirty())?;
+    assert_eq!(
+        docs_db.read(|s| s.counted(&[]))?,
+        Counted {
+            drive: tally(2, 1),
+            ..Counted::default()
+        }
+    );
+    assert_eq!(main.read(|s| s.removed_files())?, 1);
+
+    // Another identity's drive: what lies in a folder that isn't shared is at the top there,
+    // and counted; on the account's own drive such a node is in no folder's count (above).
+    let mut theirs = StateDb::open_in_memory()?;
+    let unshared = NodeId::new();
+    let x = node(unshared, "X", folder);
+    theirs.write(|s| {
+        let a = s.account();
+        a.set_shared(true)?;
+        a.put_mirror(&x)?;
+        a.put_mirror(&node(x.node, "in-x.txt", file))?;
+        a.put_mirror(&node(unshared, "beside-x.txt", file))?;
+        a.put_mirror(&node(NodeId::ROOT, "top.txt", file))
+    })?;
+    assert_eq!(theirs.read(|s| s.counted(&[]))?.drive, tally(3, 1));
+    // Nothing of theirs at the top (the root has no row of its own yet): still counted.
+    let mut deep = StateDb::open_in_memory()?;
+    deep.write(|s| {
+        s.account().set_shared(true)?;
+        s.account().put_mirror(&node(unshared, "pic.jpg", file))
+    })?;
+    assert_eq!(deep.read(|s| s.counted(&[]))?.drive, tally(1, 0));
+    Ok(())
+}

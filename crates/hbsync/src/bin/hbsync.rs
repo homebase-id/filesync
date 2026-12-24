@@ -103,6 +103,10 @@ enum Command {
         /// As JSON.
         #[arg(long)]
         json: bool,
+        /// Counts each folder's files here, in sync and in your Homebase cloud, to tell
+        /// whether they match. Walks the folders; asks nothing of the server.
+        #[arg(long)]
+        counts: bool,
     },
     /// Syncs now.
     Sync,
@@ -201,6 +205,11 @@ fn main() -> ExitCode {
     }
 }
 
+/// `hbsync status --counts`' exit status unless every folder's verdict is `match`: where
+/// counts differ, items wait or a count is missing, and where no folder is synced at all. A
+/// script's check.
+const COUNTS_DIFFER: u8 = 4;
+
 /// Says the daemon isn't running: exit status 3.
 fn not_running() -> ExitCode {
     println!("The daemon isn't running (`hbsync start` starts it).");
@@ -242,7 +251,17 @@ fn run(command: Command) -> Res<ExitCode> {
             let mut owner = approve.owner(typed.as_ref());
             setup::set_up(&paths, &request, &mut owner, &mut |line| println!("{line}"))?;
         }
-        Command::Status { json } => match daemon::status(&paths)? {
+        Command::Status { json, counts } => match daemon::status(&paths)? {
+            Some(s) if counts => {
+                let counts = hbsync_app::counts::count(&paths, &s);
+                match json {
+                    true => println!("{}", serde_json::to_string_pretty(&counts)?),
+                    false => print_counts(&counts),
+                }
+                if !counts.all_match() {
+                    return Ok(ExitCode::from(COUNTS_DIFFER));
+                }
+            }
             Some(s) if json => println!("{}", serde_json::to_string_pretty(&s)?),
             Some(s) => print_status(&s),
             None => return Ok(not_running()),
@@ -869,6 +888,23 @@ fn print_status(status: &DaemonStatus) {
         }
         // The account's own: Recently deleted's requests, files on the drive that don't read.
         print_notes("recently", &a.recent);
+    }
+}
+
+/// `hbsync status --counts`: each folder's counts, then each account's Recently deleted.
+fn print_counts(counts: &hbsync_app::counts::Counts) {
+    if counts.folders.is_empty() {
+        println!("No folder is synced: nothing to count.");
+    }
+    for line in counts.folders.iter().flat_map(|f| f.lines()) {
+        println!("{line}");
+    }
+    for deleted in &counts.recently_deleted {
+        let files = match deleted.files {
+            Some(files) => words::counted(files, "file"),
+            None => "not counted (its sync state can't be read)".to_owned(),
+        };
+        println!("Recently deleted ({}): {files}", deleted.identity);
     }
 }
 

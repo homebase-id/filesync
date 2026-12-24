@@ -351,6 +351,86 @@ fn an_idle_runner_never_wakes_up() -> R {
     Ok(())
 }
 
+/// `hbsync status --counts`: a synced folder counts the same here, in sync and on the
+/// drive, what its rules leave out not among them; a file not synced yet makes them differ.
+#[test]
+fn a_synced_folders_counts_match() -> R {
+    use hbsync_app::counts::{Verdict, folder_at};
+    use hbsync_types::activity::Tally;
+    let server = server();
+    let a = Device::start(&server, "a")?;
+    let b = Device::start(&server, "b")?;
+    a.write(".hbsync/ignore", "*.log\n")?;
+    wait_until("the rule is counted", || a.status().rules == 1)?;
+    std::fs::create_dir(a.root.join("docs"))?;
+    a.write("docs/one.txt", "1")?;
+    a.write("two.txt", "2")?;
+    a.write("debug.log", "kept here only")?;
+    wait_until("both files are up", || {
+        on_server(&server, "one.txt") && on_server(&server, "two.txt")
+    })?;
+    // One from another computer.
+    b.write("three.txt", "3")?;
+    wait_until("three.txt is up", || on_server(&server, "three.txt"))?;
+    a.connected();
+    wait_until("a has three.txt", || a.has("three.txt"))?;
+    wait_until("a is idle", || a.status().state == State::Idle)?;
+    // The status tells how the folder's rules take case, as its engine found its volume:
+    // the count goes by it, and probes nothing.
+    let by_case = hbsync_engine::FolderCtx::new(&a.root).case_insensitive;
+    assert_eq!(a.status().case_insensitive, Some(by_case));
+    let counted = || folder_at(&db_of(&a.root), &a.status(), None);
+    let all = Tally {
+        files: 3,
+        folders: 1,
+    };
+    wait_until("nothing waits", || {
+        counted().recorded.is_some_and(|r| r.waiting == 0)
+    })?;
+    // (Its state folder looked at right around the count, the folder idle: what a sync
+    // round does there is none of the count's.)
+    let state_dir = a.root.join(".hbsync");
+    let in_state_dir = || -> std::io::Result<_> {
+        let mut names: Vec<_> = std::fs::read_dir(&state_dir)?
+            .map(|e| e.map(|e| (e.file_name(), e.metadata().and_then(|m| m.modified()).ok())))
+            .collect::<Result<_, _>>()?;
+        names.sort();
+        Ok((names, std::fs::metadata(&state_dir)?.modified()?))
+    };
+    let before = in_state_dir()?;
+    let got = counted();
+    assert_eq!(
+        before,
+        in_state_dir()?,
+        "the count wrote into the folder's state folder"
+    );
+    let (here, recorded) = (got.here.ok_or("here")?, got.recorded.ok_or("recorded")?);
+    // (What the last scan saw isn't read while the folder counts as what is in sync.)
+    assert_eq!(
+        (
+            here.syncs,
+            recorded.synced,
+            recorded.cloud,
+            recorded.scanned
+        ),
+        (all, all, all, None),
+        "{got:?}"
+    );
+    assert_eq!((here.ignored, here.unsyncable, here.unreadable), (1, 0, 0));
+    assert_eq!(got.verdict, Verdict::Match, "{got:?}");
+
+    // A file that isn't synced yet: paused, the counts differ.
+    a.handle.send(Command::Pause(Pause::UNTIL_RESUMED));
+    wait_until("it is paused", || a.status().state == State::Paused)?;
+    a.write("four.txt", "4")?;
+    let got = counted();
+    assert_eq!(got.here.map(|h| h.syncs.files), Some(4));
+    assert_eq!(got.verdict, Verdict::Differ, "{got:?}");
+    // Its last scan is read now, whatever it saw of the new file.
+    assert!(got.recorded.is_some_and(|r| r.scanned.is_some()), "{got:?}");
+    Ok(())
+}
+
 #[test]
 fn syncs_by_itself_and_pauses_and_resumes() -> R {
     let server = server();

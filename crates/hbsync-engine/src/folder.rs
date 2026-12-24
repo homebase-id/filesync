@@ -133,12 +133,16 @@ fn ensure_state_dir(root: &Path) -> PathBuf {
     dir
 }
 
+/// Whether names that differ by case alone are one name on this OS' usual volumes: what a
+/// folder whose volume can't be probed is taken for, and one whose engine hasn't said yet.
+pub const CASE_INSENSITIVE_OS: bool = cfg!(any(windows, target_os = "macos"));
+
 /// Probes the volume of the sync root, inside the client's own state folder so nothing shows
 /// up in the user's tree. Falls back to the OS default.
 fn probe_case_insensitive(root: &Path) -> bool {
     let dir = ensure_state_dir(root);
     match hbsync_platform::fskind::probe_case_sensitive(&dir) {
         Ok(sensitive) => !sensitive,
-        Err(_) => cfg!(any(windows, target_os = "macos")),
+        Err(_) => CASE_INSENSITIVE_OS,
     }
 }

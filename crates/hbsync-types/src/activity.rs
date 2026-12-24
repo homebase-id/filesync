@@ -118,6 +118,27 @@ impl Deleted {
     }
 }
 
+/// Files and folders, counted: what `hbsync status --counts` shows of a folder on each side.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Tally {
+    pub files: u64,
+    pub folders: u64,
+}
+
+/// A sync folder on disk, counted (`hbsync_local::count`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct OnDisk {
+    /// What syncs: the files and folders the filter lets through.
+    pub syncs: Tally,
+    /// Left out by the built-in junk list or the user's ignore rules, each with what is in
+    /// it counted as one.
+    pub ignored: u64,
+    /// What never syncs: links, devices, names the drive doesn't take.
+    pub unsyncable: u64,
+    /// Folders that couldn't be listed: what is in them isn't counted.
+    pub unreadable: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
