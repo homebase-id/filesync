@@ -204,6 +204,21 @@ fn as_sent(now: &RemoteHeader, meta: &NodeMeta, content: Option<ContentHash>) ->
         && payload.map(|payload| payload.hash) == content
 }
 
+/// What a change is that their server's word says reached a file deleted for good, by that
+/// file's `header`, read after the word (one request): the word alone is no proof that a
+/// file is gone (sync semantics §8b), the header is, or the answer to its read. A header
+/// that says the file is there leaves the change refused as it is: nothing is forgotten.
+fn deleted_by(header: Result<wire::FileHeader>, owner: &str) -> RemoteError {
+    match header {
+        Ok(header) if header.file_state == "deleted" => RemoteError::Deleted,
+        Ok(header) => RemoteError::Fatal(format!(
+            "{owner}'s server said file {} is deleted, and has it all the same",
+            header.file_id
+        )),
+        Err(e) => e,
+    }
+}
+
 /// The version the socket told a send landed as, if it told one.
 fn landed(word: Option<&SendResult>) -> Option<VersionTag> {
     let version = word.filter(|told| told.delivered())?.version_tag?;
@@ -425,7 +440,13 @@ impl PeerRemote {
             seen.set(Some(now));
             Ok(Some(VersionTag(now)).filter(|now| now.0 == sent.version))
         };
-        match self.became(sent, false, theirs)? {
+        let became = match self.became(sent, false, theirs) {
+            Err(RemoteError::Deleted) => {
+                return Err(deleted_by(self.their_header(file_id), self.owner()));
+            }
+            became => became?,
+        };
+        match became {
             // (A change lands as the version its answer gave: a word without one says
             // no other.)
             Became::Told(told) => {
@@ -676,8 +697,11 @@ impl PeerRemote {
     /// request or another version than the one written over (a new file writes over none) is
     /// [`RemoteError::NewRefused`]: each is what it answers where the file's id is one of
     /// theirs this identity doesn't read, by whose that file is (homebase-api-notes, "A new
-    /// file under an id theirs has, unread"). Not what this identity's own server says of a
-    /// send it gave up on: that is no word of theirs.
+    /// file under an id theirs has, unread"). So is its word that the file is deleted there:
+    /// the first send of it landed, and they deleted it for good since. Not what this
+    /// identity's own server says of a send it gave up on: that is no word of theirs. A
+    /// change their server says reached a file deleted for good is [`RemoteError::Deleted`]
+    /// here, which [`PeerRemote::change`] takes only with the file's header ([`deleted_by`]).
     fn told<T>(&self, told: &SendResult, sent: Sent, new: bool) -> Result<Became<T>> {
         if told.delivered() {
             return Ok(Became::Told(told.version_tag.map(VersionTag)));
@@ -702,14 +726,17 @@ impl PeerRemote {
                 told.status
             )
         };
-        let (mismatch, denied, bad) = (
+        let (mismatch, denied, bad, deleted) = (
             told.is("recipientIdentityReturnedVersionTagMismatch"),
             told.is("recipientIdentityReturnedAccessDenied"),
             told.is("recipientIdentityReturnedBadRequest"),
+            // odin-core's status 95 (homebase-api-notes, "What became of it").
+            told.is("recipientIdentityReturnedFileDeleted"),
         );
         Err(match (mismatch, denied) {
             (_, true) if new => RemoteError::new_refused(self.owner()),
-            _ if new && (mismatch || bad) => RemoteError::NewRefused(didnt_take()),
+            _ if new && (mismatch || bad || deleted) => RemoteError::NewRefused(didnt_take()),
+            _ if deleted => RemoteError::Deleted,
             (true, _) => RemoteError::VersionMismatch,
             (_, true) => self.read_only(),
             _ => RemoteError::Fatal(didnt_take()),
@@ -903,7 +930,8 @@ mod tests {
     /// The socket's word on a send, as the write takes it: delivered is their file's version
     /// where the word tells one (a new file's is told so alone), a refused key header is not
     /// taken, a file changed since is the trait's version mismatch, a share that no
-    /// longer gives write is read-only, and anything else says what their server said.
+    /// longer gives write is read-only, a file they deleted for good is deleted, and anything
+    /// else says what their server said.
     #[test]
     fn the_sockets_word_is_what_became_of_a_write() -> std::result::Result<(), HomebaseError> {
         let sam = sam()?;
@@ -943,6 +971,10 @@ mod tests {
             }
             _ => panic!("taken"),
         }
+        assert!(matches!(
+            told("recipientIdentityReturnedFileDeleted", None),
+            Err(RemoteError::Deleted)
+        ));
         Ok(())
     }
 
@@ -1280,6 +1312,25 @@ mod tests {
         assert!(as_sent(&theirs_folder, &folder, None));
     }
 
+    /// A change their server said reached a deleted file is deleted only by the file's
+    /// header: one that says the file is there leaves the change refused, and a read that
+    /// fails is its own answer.
+    #[test]
+    fn a_word_that_the_file_is_deleted_takes_its_header() {
+        let mut gone = their_header(None);
+        gone.file_state = "deleted".into();
+        assert!(matches!(
+            deleted_by(Ok(gone), "sam.invalid"),
+            RemoteError::Deleted
+        ));
+        match deleted_by(Ok(their_header(None)), "sam.invalid") {
+            RemoteError::Fatal(why) => assert!(why.contains("sam.invalid"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let unread = Err(RemoteError::Transient("no answer".into()));
+        assert!(deleted_by(unread, "sam.invalid").is_transient());
+    }
+
     /// The version a send landed as is the one the socket told of its delivery: a word of a
     /// refusal, or one without a version, tells none.
     #[test]
@@ -1386,8 +1437,8 @@ mod tests {
 
     /// Their server's refusal of a new file may be about the file's id, however it refused: a
     /// write the share doesn't give (in the words of a read-only one), a bad request, another
-    /// version than the one written over. Not a send this identity's own server gave up on,
-    /// nor a key header refused.
+    /// version than the one written over, a file deleted there. Not a send this identity's
+    /// own server gave up on, nor a key header refused.
     #[test]
     fn a_new_files_refusal_may_be_about_its_id() -> std::result::Result<(), HomebaseError> {
         let sam = sam()?;
@@ -1399,6 +1450,7 @@ mod tests {
         for status in [
             "recipientIdentityReturnedBadRequest",
             "recipientIdentityReturnedVersionTagMismatch",
+            "recipientIdentityReturnedFileDeleted",
         ] {
             match told(status) {
                 Err(RemoteError::NewRefused(why)) => assert!(why.contains(status), "{why}"),

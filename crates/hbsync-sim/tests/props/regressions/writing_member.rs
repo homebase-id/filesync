@@ -158,6 +158,36 @@ fn a_share_turned_back_before_the_write_runs_stops_it() {
     assert_eq!(sim.local_paths(2), ["a"]);
 }
 
+/// The owner deletes a file for good after the member planned its write of it: the write
+/// finds it gone (sync semantics §13, "A change the sharer's server answers "deleted"": the
+/// reconciler's and the executor's part of it, whatever told the write so). The delete
+/// stands, nothing is made again on the drive, and the member's edit moves out.
+#[test]
+fn an_edit_of_a_file_the_owner_deleted_for_good_moves_out() {
+    let mut sim = owned(&["a"]);
+    edit(&mut sim, "a");
+    sim.run(&[Event::Plan { client: 2 }]);
+    assert_eq!(sim.planned(2), ["RemoteUpdate"]);
+    let a = sim.item(0, "a").expect("a");
+    let node = sim.pick(0, a, false).expect("its pick");
+    sim.run(&[act(0, Action::Delete { node })]);
+    sync(&mut sim, 0);
+    assert!(sim.is_removed(a), "in Recently deleted first");
+    sim.run(&[
+        act(0, Action::Purge),
+        act(0, Action::Purge),
+        act(0, Action::Purge),
+    ]);
+    assert!(sim.drive_version(a).is_none(), "gone for good");
+    sim.run(&[Event::Step { client: 2 }]);
+    assert!(sim.planned(2).is_empty(), "{:?}", sim.planned(2));
+    assert_eq!(sim.local_paths(2), ["a"], "the edit is here still");
+    settle(&mut sim);
+    assert_eq!(sim.server_paths(), ["b", "b/a"]);
+    assert_eq!(sim.moved_out(2), ["a"]);
+    assert!(sim.local_paths(2).is_empty(), "{:?}", sim.local_paths(2));
+}
+
 /// A rename onto the name of a file the owner just shared isn't sent: the drive never holds
 /// two of one name by the member's doing. The rename is undone, and both files are here.
 #[test]

@@ -50,6 +50,13 @@ fn nothing_moved_out(out: &tempfile::TempDir) -> R {
     Ok(())
 }
 
+/// Whether `report` has an operation skipped as stale, for a reason with `words` in it.
+fn skipped_stale(report: &hbsync_engine::SyncReport, words: &str) -> bool {
+    use hbsync_engine::exec::Skip;
+    let stale = |(_, why): &(_, Skip)| matches!(why, Skip::Stale(why) if why.contains(words));
+    report.skipped.iter().any(stale)
+}
+
 /// An edit and a rename of a file shared for editing reach the sharer's drive and its
 /// devices; the file shared for reading beside it stays as it is, the member's edit of it
 /// moved out.
@@ -190,9 +197,8 @@ fn a_write_the_sharer_refuses_makes_the_item_read_only_here() -> R {
     a.remote.share(file)?;
     b.write("to-edit.txt", "the member's edit")?;
     let report = b.sync_unasked()?;
-    let refused = |(_, why): &(_, hbsync_engine::exec::Skip)| matches!(why, hbsync_engine::exec::Skip::Stale(why) if why.contains("read-only"));
     assert!(
-        report.skipped.iter().any(refused),
+        skipped_stale(&report, "read-only"),
         "no write was refused: {report:?}"
     );
     assert!(
@@ -210,6 +216,48 @@ fn a_write_the_sharer_refuses_makes_the_item_read_only_here() -> R {
     assert_eq!(b.tree_text(""), ["to-edit.txt = one"]);
     a.sync()?;
     assert_eq!(a.tree_text(""), ["to-edit.txt = one"]);
+    Ok(())
+}
+
+/// The sharer deleted a file for good, and the member hasn't read that yet: its edit is
+/// planned, and the write's answer is "deleted" (as the adapter says where the file's header
+/// says so, before a send or after their server's word of one, #639; that word's own path
+/// is the adapter's to test). The file is known gone for good at once, with no refusal that
+/// holds the edit back: the sharer's delete stands (nothing is made again there), and the
+/// member's version moves out at the next sync, kept.
+#[test]
+fn a_members_edit_of_a_file_the_sharer_deleted_for_good_moves_out() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("d/x.txt", "one")?;
+    a.sync()?;
+    share_to_edit(&a, &server, "d")?;
+    share_to_edit(&a, &server, "x.txt")?;
+    let (mut b, out) = writing_member(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.tree_text(""), ["d/", "d/x.txt = one"]);
+
+    // Deleted for good; the member isn't told (as in
+    // `a_write_the_sharer_refuses_makes_the_item_read_only_here`).
+    b.announced();
+    let gone = common::deleted_for_good(&server, "x.txt")?;
+    b.write("d/x.txt", "the member's edit")?;
+    let report = b.sync_unasked()?;
+    assert!(
+        skipped_stale(&report, "deleted for good") && report.refused.is_empty(),
+        "{report:?}"
+    );
+    assert!(b.engine.db().read(|s| s.file_gone(gone))?);
+    assert_eq!(b.read("d/x.txt")?, b"the member's edit", "kept meanwhile");
+
+    b.sync_unasked()?;
+    assert_eq!(b.tree_text(""), ["d/"]);
+    assert_eq!(
+        hbsync_engine::testkit::tree_text_of(out.path()),
+        ["x.txt = the member's edit"]
+    );
+    a.sync()?;
+    assert_eq!(a.tree_text(""), ["d/"], "the delete stands");
     Ok(())
 }
 

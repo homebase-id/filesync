@@ -142,6 +142,18 @@ pub(crate) fn node_named(server: &Arc<Mutex<FakeServer>>, name: &str) -> hbsync_
         .expect("found by its name")
 }
 
+/// `name` deleted for good on the drive (a tombstone), which the feed tells: its file id.
+pub(crate) fn deleted_for_good(
+    server: &Arc<Mutex<FakeServer>>,
+    name: &str,
+) -> Res<hbsync_types::RemoteFileId> {
+    let at = header_named(server, name).at();
+    let mut s = server.lock().map_err(|_| "poisoned")?;
+    s.delete(at.file_id, at.version)?;
+    s.tick();
+    Ok(at.file_id)
+}
+
 /// `name` deleted for good on the drive (a tombstone), the feed not telling yet: its file id.
 pub(crate) fn gone_unheard(
     server: &Arc<Mutex<FakeServer>>,
