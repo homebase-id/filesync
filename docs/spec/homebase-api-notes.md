@@ -853,7 +853,9 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   `RemoteError::Waiting`: its own server's outbox is in trouble, or it couldn't fetch the
   owner's public keys, which the file's transfer history then names as status 94,
   `recipientKeysUnavailable`, with no `peerSendResult` to follow, **[inferred]** from its
-  author's word, 2026-12-25, not merged then. A server before odin-core
+  author's word, 2026-12-25, not merged then. The bytes have gone up to this identity's
+  server by the time it answers so: a change with bytes is uploaded once a minute while it
+  lasts (read in `Queued::sent`, not measured). A server before odin-core
   v0.1.997 left its staged copy behind then, which answered `existingFileWithUniqueId` to
   every later send of the node, read as on its way; fixed by PR #2163, #2158):
   `newVersionTag` is the version their file will have, known before it lands
@@ -937,10 +939,10 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   and `OutboxWorkerBase`. The client reads their file's header on that word (one request)
   and takes the change as `RemoteError::Deleted` where the header says deleted too, as
   where the header it reads before a send does; a header that says the file is there
-  leaves the change refused as it is. A new file so answered as a refusal that may be about its id,
-  the entry "A new file under an id theirs has, unread": filesync #639); with
-  `willRetry: true` the outbox tries again by
-  itself (their server not answering, out of storage). **[verified]** live for the first
+  leaves the change refused as it is. A new file so answered is taken as a refusal that
+  may be about its id (`RemoteError::NewRefused`), the entry "A new file under an id theirs
+  has, unread": filesync #639); with `willRetry: true` the outbox tries again by itself
+  (their server not answering, out of storage). **[verified]** live for the first
   three, the rest but 95 in `OutboxWorkerBase`. `GET …/by-gtid/{gtid}/send-status?sentVersionTag=`
   says only whether it still waits in the outbox (`{pending, sending, attempts,
   nextAttempt}`): the same after a delivery and after a refusal (**[verified]** live).
