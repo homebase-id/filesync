@@ -730,8 +730,7 @@ impl PeerRemote {
             told.is("recipientIdentityReturnedVersionTagMismatch"),
             told.is("recipientIdentityReturnedAccessDenied"),
             told.is("recipientIdentityReturnedBadRequest"),
-            // odin-core's status 95, **[inferred]** (homebase-api-notes, "What became of
-            // it").
+            // odin-core's status 95 (homebase-api-notes, "What became of it").
             told.is("recipientIdentityReturnedFileDeleted"),
         );
         Err(match (mismatch, denied) {
