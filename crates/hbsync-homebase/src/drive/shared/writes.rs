@@ -274,8 +274,7 @@ enum Became<T> {
     /// Still in this identity's outbox.
     OnItsWay,
     /// Their server didn't take it: it refused its key header; or it is gone from the outbox
-    /// and their file isn't what was sent (refused there unheard, as no socket told, or lost);
-    /// or it is a new file that landed before, which they deleted for good since.
+    /// and their file isn't what was sent (refused there unheard, as no socket told, or lost).
     NotTaken,
 }
 
@@ -677,9 +676,11 @@ impl PeerRemote {
     /// request or another version than the one written over (a new file writes over none) is
     /// [`RemoteError::NewRefused`]: each is what it answers where the file's id is one of
     /// theirs this identity doesn't read, by whose that file is (homebase-api-notes, "A new
-    /// file under an id theirs has, unread"). Not what this identity's own server says of a
-    /// send it gave up on: that is no word of theirs. A change to a file they deleted for good
-    /// is [`RemoteError::Deleted`], as where its header says so before anything is sent.
+    /// file under an id theirs has, unread"). So is its word that the file is deleted there:
+    /// the first send of it landed, and they deleted it for good since. Not what this
+    /// identity's own server says of a send it gave up on: that is no word of theirs. A
+    /// change to a file they deleted for good is [`RemoteError::Deleted`], as where its
+    /// header says so before anything is sent.
     fn told<T>(&self, told: &SendResult, sent: Sent, new: bool) -> Result<Became<T>> {
         if told.delivered() {
             return Ok(Became::Told(told.version_tag.map(VersionTag)));
@@ -697,14 +698,6 @@ impl PeerRemote {
         {
             return Ok(Became::NotTaken);
         }
-        // odin-core's status 95 (a server without it says access denied). A new file's
-        // first send landed, and they deleted it since: sent again, as one not taken.
-        if told.is("recipientIdentityReturnedFileDeleted") {
-            return match new {
-                true => Ok(Became::NotTaken),
-                false => Err(RemoteError::Deleted),
-            };
-        }
         let didnt_take = || {
             format!(
                 "{}'s server didn't take the change ({})",
@@ -712,14 +705,18 @@ impl PeerRemote {
                 told.status
             )
         };
-        let (mismatch, denied, bad) = (
+        let (mismatch, denied, bad, deleted) = (
             told.is("recipientIdentityReturnedVersionTagMismatch"),
             told.is("recipientIdentityReturnedAccessDenied"),
             told.is("recipientIdentityReturnedBadRequest"),
+            // odin-core's status 95, **[inferred]** (homebase-api-notes, "What became of
+            // it"); a server without it says access denied.
+            told.is("recipientIdentityReturnedFileDeleted"),
         );
         Err(match (mismatch, denied) {
             (_, true) if new => RemoteError::new_refused(self.owner()),
-            _ if new && (mismatch || bad) => RemoteError::NewRefused(didnt_take()),
+            _ if new && (mismatch || bad || deleted) => RemoteError::NewRefused(didnt_take()),
+            _ if deleted => RemoteError::Deleted,
             (true, _) => RemoteError::VersionMismatch,
             (_, true) => self.read_only(),
             _ => RemoteError::Fatal(didnt_take()),
@@ -1401,9 +1398,8 @@ mod tests {
 
     /// Their server's refusal of a new file may be about the file's id, however it refused: a
     /// write the share doesn't give (in the words of a read-only one), a bad request, another
-    /// version than the one written over. Not a send this identity's own server gave up on,
-    /// nor a key header refused, nor a file that landed before and was deleted since: that
-    /// one is sent again.
+    /// version than the one written over, a file deleted there. Not a send this identity's
+    /// own server gave up on, nor a key header refused.
     #[test]
     fn a_new_files_refusal_may_be_about_its_id() -> std::result::Result<(), HomebaseError> {
         let sam = sam()?;
@@ -1415,6 +1411,7 @@ mod tests {
         for status in [
             "recipientIdentityReturnedBadRequest",
             "recipientIdentityReturnedVersionTagMismatch",
+            "recipientIdentityReturnedFileDeleted",
         ] {
             match told(status) {
                 Err(RemoteError::NewRefused(why)) => assert!(why.contains(status), "{why}"),
@@ -1428,7 +1425,6 @@ mod tests {
         for status in [
             "recipientIdentityReturnedInvalidKeyHeader",
             "recipientIdentityReturnedSealedToUnknownKey",
-            "recipientIdentityReturnedFileDeleted",
         ] {
             assert!(matches!(told(status), Ok(Became::NotTaken)), "{status}");
         }

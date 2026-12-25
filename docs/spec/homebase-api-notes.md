@@ -934,10 +934,11 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   odin-core on 2026-12-25 and not merged when this was written: the name is its author's
   word, **[inferred]**; a server without it answers access denied there. The client takes
   a change so answered as `RemoteError::Deleted`, as where the header it reads before a
-  send says deleted, and a new file so answered as one not taken: sent again, filesync
-  #639); with `willRetry: true` the outbox tries again by
+  send says deleted, and a new file so answered as a refusal that may be about its id,
+  the entry "A new file under an id theirs has, unread": filesync #639); with
+  `willRetry: true` the outbox tries again by
   itself (their server not answering, out of storage). **[verified]** live for the first
-  three, the rest in `OutboxWorkerBase`. `GET …/by-gtid/{gtid}/send-status?sentVersionTag=`
+  three, the rest but 95 in `OutboxWorkerBase`. `GET …/by-gtid/{gtid}/send-status?sentVersionTag=`
   says only whether it still waits in the outbox (`{pending, sending, attempts,
   nextAttempt}`): the same after a delivery and after a refusal (**[verified]** live).
 - **How the client waits.** A write waits for its word on the socket (`sends.rs`: the
@@ -992,7 +993,9 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   request there on 2026-11-27). So the client takes their server's refusal of a new file as
   access denied, a bad request or a version mismatch, with no node of the id there for it
   to read, as one that may be about the id (`RemoteError::NewRefused`): the item gets an id
-  of its own and goes up once more (sync semantics §13). Not a send this identity's own
+  of its own and goes up once more (sync semantics §13). So it takes status 95 of a new
+  file ("What became of it": the file's first send landed, and they deleted it for good
+  since), which names the id's file as deleted there. Not a send this identity's own
   server gave up on (`sendingServerTooManyAttempts` and the like): no word of theirs.
 - **A new file that is there already.** A node found on their drive where a new one was
   sent is that send's only by its `globalTransitId`. With another's, an earlier send of the
