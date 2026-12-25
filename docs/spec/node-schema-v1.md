@@ -22,8 +22,13 @@ reserved in odin-core.
   `DriveManager.GetDriveBySlugAsync`. The alias `cfceb937-b868-496b-91cb-3402f18320f8`, fixed in
   the Filesync app's drive request, also works; if it ever changes, a line under
   [Changes](#changes) says so.
-- The drive should have `requirePayloadHashes = true` (owner setting; apps can't set it
-  **[verified]** `OwnerDriveManagementController.cs`).
+- The drive requires payload hashes (`requirePayloadHashes = true`) from odin-core v0.1.1014
+  (PR #2373, **[verified]** `FilesyncApp.cs`, `V25ToV26VersionMigrationService`): a new
+  identity's drive from its start, one from before once its owner has logged in since. A
+  payload written without its hashes ([Payload `sync_data`](#payload-sync_data)) is refused
+  there: 400, `payloadHashRequired` (4177). A drive made by an app's registration alone
+  lacks the setting (homebase-api-notes, "Known gaps"): send the hashes whatever the drive
+  says.
 
 ## Root
 - Root node id: `2a1c0d55-8ad3-417e-a5d7-42c3d0baba0e`, the same on every drive.
@@ -466,6 +471,9 @@ write nodes this client syncs. The file browser's own guide, built on these rule
   semantics §12); say so before deleting one. Show them at the top, by their own icons.
 
 ## Changes
+- 2026-12-25: the drive requires payload hashes from odin-core v0.1.1014 (PR #2373): a
+  payload written without them is refused there. Nothing new in a node's content, and
+  nothing changes for a client that sends them, as this guide always asked.
 - 2026-11-26: what a member added to a folder shared with several circles is given the
   other circles' share rows by a computer of the owner's (file browser guide, "What you
   share, and the computers"). Nothing new in a node's content.

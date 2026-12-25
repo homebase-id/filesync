@@ -6,12 +6,12 @@
 //! hyphens, at most 14 characters (`OdinSlug.cs`). A circle has a slug too, unique within the app
 //! that owns it (odin-core #1939, PR #1943, v0.1.960).
 //!
-//! TODO(odin-core): a sync drive should require payload hashes (`RequirePayloadHashes`, the
-//! drive flag from #1899) and say it is a file-sync drive. Neither can be asked for at
-//! registration today: the drive request (`d`) has no field for either, the owner app creates
-//! requested drives without their attributes, and the owner UI can't set the flag or a drive
-//! kind afterwards (verified in odin-js `useApp.ts` / `DriveProvider.ts`). Until then the
-//! client sends hashes on every upload anyway, and the drive is only recognised by its type.
+//! The drive requires payload hashes (`RequirePayloadHashes`, the drive flag from #1899) from
+//! odin-core v0.1.1014 (PR #2373): the server's definition of the drive sets it for a new
+//! identity, and an upgrade at the owner's next login for a drive from before. The drive
+//! request here (`d`) has no field for it, so a drive made by this registration alone lacks
+//! it (homebase-api-notes, "Known gaps"); the client sends hashes on every upload whatever
+//! the drive says, and recognises the drive by its type.
 
 use serde::Serialize;
 use serde_json::{Value, json};
