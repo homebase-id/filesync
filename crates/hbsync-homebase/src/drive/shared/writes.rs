@@ -274,7 +274,8 @@ enum Became<T> {
     /// Still in this identity's outbox.
     OnItsWay,
     /// Their server didn't take it: it refused its key header; or it is gone from the outbox
-    /// and their file isn't what was sent (refused there unheard, as no socket told, or lost).
+    /// and their file isn't what was sent (refused there unheard, as no socket told, or lost);
+    /// or it is a new file that landed before, which they deleted for good since.
     NotTaken,
 }
 
@@ -696,9 +697,8 @@ impl PeerRemote {
         {
             return Ok(Became::NotTaken);
         }
-        // Their copy is deleted for good (odin-core's status 95; a server without it says
-        // access denied): a change's answer is then the one of a header that says so. A new
-        // file's first send landed, and they deleted it since: sent again, as one not taken.
+        // odin-core's status 95 (a server without it says access denied). A new file's
+        // first send landed, and they deleted it since: sent again, as one not taken.
         if told.is("recipientIdentityReturnedFileDeleted") {
             return match new {
                 true => Ok(Became::NotTaken),

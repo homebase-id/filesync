@@ -827,16 +827,11 @@ fn a_delete_by_the_sharer_is_final_and_a_withdrawal_is_not() -> R {
     assert_eq!(b.tree_text(""), ["gone.txt = gone", "held.txt = held"]);
 
     let held = common::header_named(&server, "held.txt").file_id;
-    let gone = common::header_named(&server, "gone.txt").at();
     withdraw(&a, &server, "held.txt")?;
-    {
-        let mut s = server.lock().map_err(|_| "poisoned")?;
-        s.delete(gone.file_id, gone.version)?;
-        s.tick();
-    }
+    let gone = common::deleted_for_good(&server, "gone.txt")?;
     b.sync()?;
     assert!(b.tree_text("").is_empty(), "{:?}", b.tree_text(""));
-    assert!(b.engine.db().read(|s| s.file_gone(gone.file_id))?);
+    assert!(b.engine.db().read(|s| s.file_gone(gone))?);
     assert!(!b.engine.db().read(|s| s.file_gone(held))?);
     nothing_moved_out(&out)?;
     Ok(())
@@ -898,17 +893,12 @@ fn a_members_purge_deletes_nothing_on_the_sharers_drive() -> R {
     b.sync()?;
 
     let removed = common::header_named(&server, "removed.txt").file_id;
-    let deleted = common::header_named(&server, "deleted.txt").at();
     remove_on_drive(&server, &|name| name == "removed.txt")?;
-    {
-        let mut s = server.lock().map_err(|_| "poisoned")?;
-        s.delete(deleted.file_id, deleted.version)?;
-        s.tick();
-    }
+    let deleted = common::deleted_for_good(&server, "deleted.txt")?;
     b.sync()?;
     assert_eq!(b.tree_text(""), ["keep.txt = keep"]);
     b.engine.db().read(|s| {
-        assert!(s.file_gone(deleted.file_id)?);
+        assert!(s.file_gone(deleted)?);
         assert!(s.tombstones_before(i64::MAX)?.is_empty(), "the sharer's");
         Ok(())
     })?;
@@ -920,9 +910,9 @@ fn a_members_purge_deletes_nothing_on_the_sharers_drive() -> R {
     {
         let s = server.lock().map_err(|_| "poisoned")?;
         assert!(s.removed().any(|h| h.file_id == removed), "still theirs");
-        assert!(s.header(deleted.file_id)?.is_deleted(), "its tombstone too");
+        assert!(s.header(deleted)?.is_deleted(), "its tombstone too");
     }
-    assert!(!b.engine.db().read(|s| s.file_gone(deleted.file_id))?);
+    assert!(!b.engine.db().read(|s| s.file_gone(deleted))?);
     assert_eq!(b.tree_text(""), ["keep.txt = keep"]);
     assert!(b.engine.sync_once("2026-10-08")?.is_idle());
     nothing_moved_out(&out)?;

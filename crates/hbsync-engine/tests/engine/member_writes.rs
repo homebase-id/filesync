@@ -50,6 +50,13 @@ fn nothing_moved_out(out: &tempfile::TempDir) -> R {
     Ok(())
 }
 
+/// Whether `report` has an operation skipped as stale, for a reason with `words` in it.
+fn skipped_stale(report: &hbsync_engine::SyncReport, words: &str) -> bool {
+    use hbsync_engine::exec::Skip;
+    let stale = |(_, why): &(_, Skip)| matches!(why, Skip::Stale(why) if why.contains(words));
+    report.skipped.iter().any(stale)
+}
+
 /// An edit and a rename of a file shared for editing reach the sharer's drive and its
 /// devices; the file shared for reading beside it stays as it is, the member's edit of it
 /// moved out.
@@ -190,9 +197,8 @@ fn a_write_the_sharer_refuses_makes_the_item_read_only_here() -> R {
     a.remote.share(file)?;
     b.write("to-edit.txt", "the member's edit")?;
     let report = b.sync_unasked()?;
-    let refused = |(_, why): &(_, hbsync_engine::exec::Skip)| matches!(why, hbsync_engine::exec::Skip::Stale(why) if why.contains("read-only"));
     assert!(
-        report.skipped.iter().any(refused),
+        skipped_stale(&report, "read-only"),
         "no write was refused: {report:?}"
     );
     assert!(
@@ -233,20 +239,14 @@ fn a_members_edit_of_a_file_the_sharer_deleted_for_good_moves_out() -> R {
     // Deleted for good; the member isn't told (as in
     // `a_write_the_sharer_refuses_makes_the_item_read_only_here`).
     b.announced();
-    let gone = common::header_named(&server, "x.txt").at();
-    {
-        let mut s = server.lock().map_err(|_| "poisoned")?;
-        s.delete(gone.file_id, gone.version)?;
-        s.tick();
-    }
+    let gone = common::deleted_for_good(&server, "x.txt")?;
     b.write("d/x.txt", "the member's edit")?;
     let report = b.sync_unasked()?;
-    let stale = |(_, why): &(_, hbsync_engine::exec::Skip)| matches!(why, hbsync_engine::exec::Skip::Stale(why) if why.contains("deleted for good"));
     assert!(
-        report.skipped.iter().any(stale) && report.refused.is_empty(),
+        skipped_stale(&report, "deleted for good") && report.refused.is_empty(),
         "{report:?}"
     );
-    assert!(b.engine.db().read(|s| s.file_gone(gone.file_id))?);
+    assert!(b.engine.db().read(|s| s.file_gone(gone))?);
     assert_eq!(b.read("d/x.txt")?, b"the member's edit", "kept meanwhile");
 
     b.sync_unasked()?;
