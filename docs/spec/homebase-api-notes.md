@@ -850,7 +850,10 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   upload. Answer: `{globalTransitId, newVersionTag, recipientStatus: {owner: "enqueued"}}`
   (a send that couldn't be queued answers 200 too, with `enqueuedFailed`: the client waits
   for no word then, and asks again in a minute, the whole share's wait,
-  `RemoteError::Waiting`: its own server's outbox is in trouble. A server before odin-core
+  `RemoteError::Waiting`: its own server's outbox is in trouble, or it couldn't fetch the
+  owner's public keys, which the file's transfer history then names as status 94,
+  `recipientKeysUnavailable`, with no `peerSendResult` to follow, **[inferred]** from its
+  author's word, 2026-12-25, not merged then. A server before odin-core
   v0.1.997 left its staged copy behind then, which answered `existingFileWithUniqueId` to
   every later send of the node, read as on its way; fixed by PR #2163, #2158):
   `newVersionTag` is the version their file will have, known before it lands
@@ -925,7 +928,14 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   merged 2026-12-20, which also has the sending server forget its copy of their drive's keys
   then; **[verified]** odin-core `OutboxWorkerBase`, not seen live; the client takes the two
   alike: their drive's key read again, the change sent again), `recipientIdentityReturnedAccessDenied`,
-  `recipientIdentityReturnedBadRequest`; with `willRetry: true` the outbox tries again by
+  `recipientIdentityReturnedBadRequest`, `recipientIdentityReturnedFileDeleted` (95: a
+  change, or the same file sent again under its global transit id, reached a copy its owner
+  deleted for good; nothing is written, and the outbox doesn't try again. Decided for
+  odin-core on 2026-12-25 and not merged when this was written: the name is its author's
+  word, **[inferred]**; a server without it answers access denied there. The client takes
+  a change so answered as `RemoteError::Deleted`, as where the header it reads before a
+  send says deleted, and a new file so answered as one not taken: sent again, filesync
+  #639); with `willRetry: true` the outbox tries again by
   itself (their server not answering, out of storage). **[verified]** live for the first
   three, the rest in `OutboxWorkerBase`. `GET …/by-gtid/{gtid}/send-status?sentVersionTag=`
   says only whether it still waits in the outbox (`{pending, sending, attempts,

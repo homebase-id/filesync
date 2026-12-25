@@ -2074,7 +2074,13 @@ rules hold too:
   still say "edit" (the circle's case: engine test
   `a_refusal_the_share_doesnt_tell_of_makes_the_item_read_only_here`), a later row of the
   item says so again, and its next edit here is sent and refused once more: one refused
-  write per such edit, nothing lost. **A new item refused so**, in a folder the share's rows
+  write per such edit, nothing lost. **A change the sharer's server answers "deleted"**
+  (`RemoteError::Deleted`: they deleted the file for good, and the feed hasn't told yet;
+  homebase-api-notes, "What became of it") is no refusal: the file is known gone for good
+  at once (§8b, as by a tombstone's answer), their delete stands, and the edit moves out
+  at the next plan, kept (engine test
+  `a_members_edit_of_a_file_the_sharer_deleted_for_good_moves_out`). **A new item their
+  server refuses as a write the share doesn't give**, in a folder the share's rows
   say this identity adds to, may be going up under the id of a node of theirs this identity
   no longer reads: an item adopted by its place whose base wasn't recorded yet (adoption
   hands the id over in a transaction of its own; a crash, a stop or a page later), or one

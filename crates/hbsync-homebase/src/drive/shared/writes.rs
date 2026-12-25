@@ -677,7 +677,8 @@ impl PeerRemote {
     /// [`RemoteError::NewRefused`]: each is what it answers where the file's id is one of
     /// theirs this identity doesn't read, by whose that file is (homebase-api-notes, "A new
     /// file under an id theirs has, unread"). Not what this identity's own server says of a
-    /// send it gave up on: that is no word of theirs.
+    /// send it gave up on: that is no word of theirs. A change to a file they deleted for good
+    /// is [`RemoteError::Deleted`], as where its header says so before anything is sent.
     fn told<T>(&self, told: &SendResult, sent: Sent, new: bool) -> Result<Became<T>> {
         if told.delivered() {
             return Ok(Became::Told(told.version_tag.map(VersionTag)));
@@ -694,6 +695,15 @@ impl PeerRemote {
             || told.is("recipientIdentityReturnedSealedToUnknownKey")
         {
             return Ok(Became::NotTaken);
+        }
+        // Their copy is deleted for good (odin-core's status 95; a server without it says
+        // access denied): a change's answer is then the one of a header that says so. A new
+        // file's first send landed, and they deleted it since: sent again, as one not taken.
+        if told.is("recipientIdentityReturnedFileDeleted") {
+            return match new {
+                true => Ok(Became::NotTaken),
+                false => Err(RemoteError::Deleted),
+            };
         }
         let didnt_take = || {
             format!(
@@ -903,7 +913,8 @@ mod tests {
     /// The socket's word on a send, as the write takes it: delivered is their file's version
     /// where the word tells one (a new file's is told so alone), a refused key header is not
     /// taken, a file changed since is the trait's version mismatch, a share that no
-    /// longer gives write is read-only, and anything else says what their server said.
+    /// longer gives write is read-only, a file they deleted for good is deleted, and anything
+    /// else says what their server said.
     #[test]
     fn the_sockets_word_is_what_became_of_a_write() -> std::result::Result<(), HomebaseError> {
         let sam = sam()?;
@@ -943,6 +954,10 @@ mod tests {
             }
             _ => panic!("taken"),
         }
+        assert!(matches!(
+            told("recipientIdentityReturnedFileDeleted", None),
+            Err(RemoteError::Deleted)
+        ));
         Ok(())
     }
 
@@ -1387,7 +1402,8 @@ mod tests {
     /// Their server's refusal of a new file may be about the file's id, however it refused: a
     /// write the share doesn't give (in the words of a read-only one), a bad request, another
     /// version than the one written over. Not a send this identity's own server gave up on,
-    /// nor a key header refused.
+    /// nor a key header refused, nor a file that landed before and was deleted since: that
+    /// one is sent again.
     #[test]
     fn a_new_files_refusal_may_be_about_its_id() -> std::result::Result<(), HomebaseError> {
         let sam = sam()?;
@@ -1412,6 +1428,7 @@ mod tests {
         for status in [
             "recipientIdentityReturnedInvalidKeyHeader",
             "recipientIdentityReturnedSealedToUnknownKey",
+            "recipientIdentityReturnedFileDeleted",
         ] {
             assert!(matches!(told(status), Ok(Became::NotTaken)), "{status}");
         }

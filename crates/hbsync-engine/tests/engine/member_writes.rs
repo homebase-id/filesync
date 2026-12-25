@@ -213,6 +213,53 @@ fn a_write_the_sharer_refuses_makes_the_item_read_only_here() -> R {
     Ok(())
 }
 
+/// The sharer deleted a file for good, and the member hasn't read that yet: its edit is sent,
+/// and answered "deleted" (the sharer's server says so of a change that reaches a deleted
+/// file, #639). The file is known gone for good at once, with no refusal that holds the
+/// edit back: the sharer's delete stands (nothing is made again there), and the member's
+/// version moves out at the next sync, kept.
+#[test]
+fn a_members_edit_of_a_file_the_sharer_deleted_for_good_moves_out() -> R {
+    let server = server();
+    let mut a = Client::new(&server, "a")?;
+    a.write("d/x.txt", "one")?;
+    a.sync()?;
+    share_to_edit(&a, &server, "d")?;
+    share_to_edit(&a, &server, "x.txt")?;
+    let (mut b, out) = writing_member(&server, "b")?;
+    b.sync()?;
+    assert_eq!(b.tree_text(""), ["d/", "d/x.txt = one"]);
+
+    // Deleted for good; the member isn't told (as in
+    // `a_write_the_sharer_refuses_makes_the_item_read_only_here`).
+    b.announced();
+    let gone = common::header_named(&server, "x.txt").at();
+    {
+        let mut s = server.lock().map_err(|_| "poisoned")?;
+        s.delete(gone.file_id, gone.version)?;
+        s.tick();
+    }
+    b.write("d/x.txt", "the member's edit")?;
+    let report = b.sync_unasked()?;
+    let stale = |(_, why): &(_, hbsync_engine::exec::Skip)| matches!(why, hbsync_engine::exec::Skip::Stale(why) if why.contains("deleted for good"));
+    assert!(
+        report.skipped.iter().any(stale) && report.refused.is_empty(),
+        "{report:?}"
+    );
+    assert!(b.engine.db().read(|s| s.file_gone(gone.file_id))?);
+    assert_eq!(b.read("d/x.txt")?, b"the member's edit", "kept meanwhile");
+
+    b.sync_unasked()?;
+    assert_eq!(b.tree_text(""), ["d/"]);
+    assert_eq!(
+        hbsync_engine::testkit::tree_text_of(out.path()),
+        ["x.txt = the member's edit"]
+    );
+    a.sync()?;
+    assert_eq!(a.tree_text(""), ["d/"], "the delete stands");
+    Ok(())
+}
+
 /// The share still says "edit", and the sharer's server refuses the write all the same (its
 /// circle lost the right to write: the share's rows don't tell). No feed row says otherwise,
 /// so it is the refusal alone that makes the file read-only here: the store says so, and
