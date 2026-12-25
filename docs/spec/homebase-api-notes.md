@@ -1258,10 +1258,19 @@ shares a folder writes the rows of what is in it then (**[verified]** chat-kmp
 - Payload hashes: `../odin-core/docs/payload-hashes.md` (errors 4175–4178).
 
 ## Known gaps
-- **No file-sync drive kind** **[verified]**: the drive flag `RequirePayloadHashes` (#1899)
-  can't be requested at registration (no field in `d`), the owner app drops a requested
-  drive's attributes when it creates it, and no owner UI sets the flag or a kind. App clients
-  can't read the flag either (`ClientDriveData` lacks it). To do in odin-core / odin-js.
+- **Filesync's drive requires payload hashes** (the drive flag `RequirePayloadHashes`,
+  #1899) from odin-core v0.1.1014 (PR #2373; **[verified]** `FilesyncApp.cs` and
+  `V25ToV26VersionMigrationService` at the tag, not run here). The drive's definition sets
+  it, so a new identity's drive has it from the start (the owner's browser makes the drive
+  at the first password login); an optional upgrade (v25 → v26, at the owner's next login)
+  turns it on where the drive was there before, also where its owner had turned it off. A
+  payload written there without a hash is refused: 400, `payloadHashRequired` (4177). What
+  is left: registration can't ask for the flag (no field in `d`, and the owner app dropped a
+  requested drive's attributes when it created it: read in October 2026, not read again),
+  so a drive made by registration alone lacks it. An app may set the flag on a drive it
+  owns (`POST /api/v2/app-drive-management/set-require-payload-hashes`, odin-core PR #2248;
+  **[verified]** `V2AppDriveManagementController`, `DriveManager.AssertCallerMayManage`, not
+  run; this client doesn't), and can't read it (`ClientDriveData` lacks it, below).
 - **Circle permission keys lost** **[verified]**: odin-js sends `cp`, but the server's
   `YouAuthAppParameters` has no `cp`, so they vanish on the redirect to `/owner/appreg`.
 - Delete takes an optional `versionTag` since odin-core PR #1931 (#1903, v0.1.960).
@@ -1275,7 +1284,7 @@ shares a folder writes the rows of what is in it then (**[verified]** chat-kmp
   of #1893) until odin-core PR #1932 (merged 2026-10-14, v0.1.960); the client now takes files
   up to 50 GiB (`MAX_FILE`, its own cap for an upload with no resume).
 - App clients can't read the drive's `requirePayloadHashes` **[verified]** (`ClientDriveData`
-  has no such field); the client always sends hashes.
+  has no such field, at odin-core v0.1.1014 too); the client always sends hashes.
 - **Just after a write commits, a header read can still give the file's old version from the
   server's cache** (odin-core #2226, open; filesync #534). The feed lists the new version
   from the database while a header read, and the payload read that takes its payload from
