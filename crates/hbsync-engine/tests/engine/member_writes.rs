@@ -219,11 +219,12 @@ fn a_write_the_sharer_refuses_makes_the_item_read_only_here() -> R {
     Ok(())
 }
 
-/// The sharer deleted a file for good, and the member hasn't read that yet: its edit is sent,
-/// and answered "deleted" (the sharer's server says so of a change that reaches a deleted
-/// file, #639). The file is known gone for good at once, with no refusal that holds the
-/// edit back: the sharer's delete stands (nothing is made again there), and the member's
-/// version moves out at the next sync, kept.
+/// The sharer deleted a file for good, and the member hasn't read that yet: its edit is
+/// planned, and the write's answer is "deleted" (as the adapter says where the file's header
+/// says so, before a send or after their server's word of one, #639; that word's own path
+/// is the adapter's to test). The file is known gone for good at once, with no refusal that
+/// holds the edit back: the sharer's delete stands (nothing is made again there), and the
+/// member's version moves out at the next sync, kept.
 #[test]
 fn a_members_edit_of_a_file_the_sharer_deleted_for_good_moves_out() -> R {
     let server = server();

@@ -2102,10 +2102,14 @@ rules hold too:
   `a_new_file_made_again_where_its_share_was_taken_back_goes_up_as_a_new_one` and
   `a_new_file_their_server_never_takes_is_sent_twice_and_no_more`, simulator regression
   `a_folder_adopted_and_withdrawn_before_its_base_is_sent_as_the_members_own`.
+  (A new file told as deleted there landed with its first send, and they deleted it for
+  good since: it comes back once, under the id of its own, as it did while their server
+  said access denied of it.)
   **A change the sharer's server answers "deleted"** (`RemoteError::Deleted`: they deleted
-  the file for good, and the feed hasn't told yet; homebase-api-notes, "What became of
-  it") is no refusal: the file is known gone for good at once (§8b, as by a tombstone's
-  answer), their delete stands, and the edit moves out at the next plan, kept (engine test
+  the file for good, and the feed hasn't told yet; the adapter says so once the file's
+  header does, homebase-api-notes, "What became of it") is no refusal: the file is known
+  gone for good at once (§8b: its header's proof), their delete stands, and the edit moves
+  out at the next plan, kept (engine test
   `a_members_edit_of_a_file_the_sharer_deleted_for_good_moves_out`, simulator regression
   `an_edit_of_a_file_the_owner_deleted_for_good_moves_out`).
   (All of this for a share's folder as it is today, the

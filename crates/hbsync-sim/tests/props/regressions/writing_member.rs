@@ -158,10 +158,10 @@ fn a_share_turned_back_before_the_write_runs_stops_it() {
     assert_eq!(sim.local_paths(2), ["a"]);
 }
 
-/// The owner deletes a file for good after the member planned its write of it: the write is
-/// answered "deleted" (sync semantics §13, "A change the sharer's server answers
-/// "deleted""). The delete stands, nothing is made again on the drive, and the member's
-/// edit moves out.
+/// The owner deletes a file for good after the member planned its write of it: the write
+/// finds it gone (sync semantics §13, "A change the sharer's server answers "deleted"": the
+/// reconciler's and the executor's part of it, whatever told the write so). The delete
+/// stands, nothing is made again on the drive, and the member's edit moves out.
 #[test]
 fn an_edit_of_a_file_the_owner_deleted_for_good_moves_out() {
     let mut sim = owned(&["a"]);

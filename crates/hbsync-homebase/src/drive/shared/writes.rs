@@ -204,6 +204,21 @@ fn as_sent(now: &RemoteHeader, meta: &NodeMeta, content: Option<ContentHash>) ->
         && payload.map(|payload| payload.hash) == content
 }
 
+/// What a change is that their server's word says reached a file deleted for good, by that
+/// file's `header`, read after the word (one request): the word alone is no proof that a
+/// file is gone (sync semantics §8b), the header is, or the answer to its read. A header
+/// that says the file is there leaves the change refused as it is: nothing is forgotten.
+fn deleted_by(header: Result<wire::FileHeader>, owner: &str) -> RemoteError {
+    match header {
+        Ok(header) if header.file_state == "deleted" => RemoteError::Deleted,
+        Ok(header) => RemoteError::Fatal(format!(
+            "{owner}'s server said file {} is deleted, and has it all the same",
+            header.file_id
+        )),
+        Err(e) => e,
+    }
+}
+
 /// The version the socket told a send landed as, if it told one.
 fn landed(word: Option<&SendResult>) -> Option<VersionTag> {
     let version = word.filter(|told| told.delivered())?.version_tag?;
@@ -425,7 +440,13 @@ impl PeerRemote {
             seen.set(Some(now));
             Ok(Some(VersionTag(now)).filter(|now| now.0 == sent.version))
         };
-        match self.became(sent, false, theirs)? {
+        let became = match self.became(sent, false, theirs) {
+            Err(RemoteError::Deleted) => {
+                return Err(deleted_by(self.their_header(file_id), self.owner()));
+            }
+            became => became?,
+        };
+        match became {
             // (A change lands as the version its answer gave: a word without one says
             // no other.)
             Became::Told(told) => {
@@ -679,8 +700,8 @@ impl PeerRemote {
     /// file under an id theirs has, unread"). So is its word that the file is deleted there:
     /// the first send of it landed, and they deleted it for good since. Not what this
     /// identity's own server says of a send it gave up on: that is no word of theirs. A
-    /// change to a file they deleted for good is [`RemoteError::Deleted`], as where its
-    /// header says so before anything is sent.
+    /// change their server says reached a file deleted for good is [`RemoteError::Deleted`]
+    /// here, which [`PeerRemote::change`] takes only with the file's header ([`deleted_by`]).
     fn told<T>(&self, told: &SendResult, sent: Sent, new: bool) -> Result<Became<T>> {
         if told.delivered() {
             return Ok(Became::Told(told.version_tag.map(VersionTag)));
@@ -710,7 +731,7 @@ impl PeerRemote {
             told.is("recipientIdentityReturnedAccessDenied"),
             told.is("recipientIdentityReturnedBadRequest"),
             // odin-core's status 95, **[inferred]** (homebase-api-notes, "What became of
-            // it"); a server without it says access denied.
+            // it").
             told.is("recipientIdentityReturnedFileDeleted"),
         );
         Err(match (mismatch, denied) {
@@ -1290,6 +1311,25 @@ mod tests {
             payload: None,
         };
         assert!(as_sent(&theirs_folder, &folder, None));
+    }
+
+    /// A change their server said reached a deleted file is deleted only by the file's
+    /// header: one that says the file is there leaves the change refused, and a read that
+    /// fails is its own answer.
+    #[test]
+    fn a_word_that_the_file_is_deleted_takes_its_header() {
+        let mut gone = their_header(None);
+        gone.file_state = "deleted".into();
+        assert!(matches!(
+            deleted_by(Ok(gone), "sam.invalid"),
+            RemoteError::Deleted
+        ));
+        match deleted_by(Ok(their_header(None)), "sam.invalid") {
+            RemoteError::Fatal(why) => assert!(why.contains("sam.invalid"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let unread = Err(RemoteError::Transient("no answer".into()));
+        assert!(deleted_by(unread, "sam.invalid").is_transient());
     }
 
     /// The version a send landed as is the one the socket told of its delivery: a word of a

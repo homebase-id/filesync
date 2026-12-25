@@ -932,9 +932,12 @@ asked for it syncs a share read-only until its owner approves. **[verified]** li
   change, or the same file sent again under its global transit id, reached a copy its owner
   deleted for good; nothing is written, and the outbox doesn't try again. Decided for
   odin-core on 2026-12-25 and not merged when this was written: the name is its author's
-  word, **[inferred]**; a server without it answers access denied there. The client takes
-  a change so answered as `RemoteError::Deleted`, as where the header it reads before a
-  send says deleted, and a new file so answered as a refusal that may be about its id,
+  word, **[inferred]**; a server without it answers access denied there, **[verified]**
+  odin-core d488e53d9 `SentFileChanges.ContextForChangeAsync` ("File is deleted.", a 403)
+  and `OutboxWorkerBase`. The client reads their file's header on that word (one request)
+  and takes the change as `RemoteError::Deleted` where the header says deleted too, as
+  where the header it reads before a send does; a header that says the file is there
+  leaves the change refused as it is. A new file so answered as a refusal that may be about its id,
   the entry "A new file under an id theirs has, unread": filesync #639); with
   `willRetry: true` the outbox tries again by
   itself (their server not answering, out of storage). **[verified]** live for the first
