@@ -194,7 +194,7 @@ chat-kmp test against; hash golden vectors from odin-core #1895),
 - odin-core prerequisites: streamed payload reads (#1892, PR #1921); 64-bit sizes and ranges
   (#1893, PRs #1921 and #1932; files up to 50 GiB); payload hashes (#1895, PR #1899); guarded
   delete (#1903, PR #1931); the feed's batch endpoints, minimal events and own writes left out
-  (see CLAUDE.md for versions)
+  (see `status.md` for versions)
 - Homebase remote adapter (`hbsync-homebase`, 2026-10-09): app registration and auth, the
   query-batch feed with the WebSocket as a wake-up hint, the node-schema mapping,
   VersionTag-guarded writes, encryption in Homebase's own format
