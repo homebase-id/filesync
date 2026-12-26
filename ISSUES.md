@@ -1,8 +1,8 @@
 # Issues
 
 What to do with an issue: reading it, what to write on screen, working on it, opening its PR, and
-filing one. The PR rules in `~/odin/CLAUDE.md` ("Before opening a PR: simplify, then code review"
-and "Scope during review and simplify") still apply in full; this adds to them.
+filing one. The PR rules in `../CLAUDE.md` ("Before opening a PR: simplify, then code review")
+still apply in full; this adds to them.
 
 ## Reading an issue
 
@@ -30,7 +30,7 @@ the problem as the person who hit it sees it (what goes wrong, for whom, when), 
 
 ## Opening its PR
 
-One PR solves one problem, and what `~/odin/CLAUDE.md` asks of a PR's description applies (what
+One PR solves one problem, and what `../CLAUDE.md` asks of a PR's description applies (what
 each pass fixed and what it skipped). On top of it, start the description with two lines:
 
 ```
